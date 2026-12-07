@@ -27,7 +27,9 @@ env:
 jobs:
   unsigned:
     name: unsigned ipa
-    runs-on: macos-15
+    # Intel image: the arm64 macos-15 pool starved this repo (the job sat queued
+    # and was then cancelled), while macos-15-intel has consistently scheduled.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
