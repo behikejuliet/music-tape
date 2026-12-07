@@ -1,0 +1,100 @@
+name: music-tape-ios
+
+# Runs when this folder is the repository root.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "App/**"
+      - "scripts/**"
+      - "project.yml"
+      - "build_ipa.sh"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  # The release step publishes the unsigned IPA as a public download, so the
+  # artifact can be grabbed without a token and without `gh` on the client.
+  contents: write
+
+concurrency:
+  group: music-tape-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_PATH: build/DerivedData/Build/Products/Release-iphoneos/MusicTape.app
+  SCHEME: MusicTape
+
+jobs:
+  unsigned:
+    name: unsigned ipa
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: toolchain
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          python3 --version
+
+      - name: icon
+        run: |
+          [ -f App/Assets.xcassets/AppIcon.appiconset/AppIcon.png ] || python3 scripts/make_icon.py
+
+      - name: generate project
+        run: xcodegen generate --spec project.yml
+
+      - name: build
+        run: |
+          set -o pipefail
+          mkdir -p dist
+          xcodebuild \
+            -project MusicTape.xcodeproj \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee dist/xcodebuild.log
+
+      - name: pack ipa
+        run: python3 scripts/pack_ipa.py pack "$APP_PATH" dist/MusicTape-unsigned.ipa
+
+      - name: verify ipa
+        run: python3 scripts/pack_ipa.py verify dist/MusicTape-unsigned.ipa --expect-bundle-id dev.zakif.musictape
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MusicTape-unsigned
+          path: dist/MusicTape-unsigned.ipa
+          if-no-files-found: error
+
+      # Deterministic public download: whether the build worked or not, the
+      # result lands on one fixed tag so a client can fetch it with plain curl.
+      #   .../releases/download/latest-build/MusicTape-unsigned.ipa
+      #   .../releases/download/latest-build/xcodebuild.log
+      - name: publish
+        if: success() || failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          [ -f dist/xcodebuild.log ] || printf 'xcodebuild was never reached\n' > dist/xcodebuild.log
+
+          gh release delete latest-build --yes --cleanup-tag || true
+
+          if [ -f dist/MusicTape-unsigned.ipa ]; then
+            gh release create latest-build \
+              dist/MusicTape-unsigned.ipa dist/xcodebuild.log \
+              --title "MusicTape unsigned IPA" \
+              --notes "Release build, unsigned, bundle id dev.zakif.musictape." \
+              --prerelease
+          else
+            gh release create latest-build dist/xcodebuild.log \
+              --title "MusicTape build failed (log attached)" \
+              --notes "No IPA was produced. Download xcodebuild.log." \
+              --prerelease
+          fi
