@@ -152,8 +152,14 @@ enum RepeatMode: String, Codable {
     }
 }
 
-// MARK: - Palette
+// MARK: - App info
 
+enum AppInfo {
+    /// Mirrors CFBundleShortVersionString in Info.plist. One place to bump.
+    static let version = "1.1.0"
+}
+
+// MARK: - Palette
 enum PaletteBuilder {
     static let fallback: [UInt32] = [0x2B1A2E, 0x3E1B2C, 0x1B1B2E, 0x0C0C12]
 

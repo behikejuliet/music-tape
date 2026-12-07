@@ -15,15 +15,19 @@ struct LocalSearchView: View {
     @State private var query = ""
     @State private var scope: Scope = .all
     @FocusState private var focused: Bool
-    @StateObject private var keyboard = KeyboardObserver()
 
     private var results: LibraryStore.SearchResults { library.search(query) }
 
     var body: some View {
         VStack(spacing: 0) {
+            searchField
+                .padding(.horizontal, AM.gutter)
+                .padding(.top, 6)
+                .padding(.bottom, 10)
+
             scopePicker
                 .padding(.horizontal, AM.gutter)
-                .padding(.top, 8)
+                .padding(.bottom, 10)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -34,29 +38,18 @@ struct LocalSearchView: View {
                     }
                     Spacer(minLength: 160)
                 }
-                .padding(.top, 18)
+                .padding(.top, 8)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
         }
         .background(AM.bg)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            searchField
-                .padding(.horizontal, AM.gutter)
-                .padding(.bottom, keyboard.height > 0 ? keyboard.height + 8 : 74)
-                .padding(.top, 6)
-                .background(
-                    LinearGradient(
-                        colors: [.black.opacity(0), .black.opacity(0.85)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea()
-                )
-        }
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear {
-            if query.isEmpty { focused = false }
+        .task {
+            // Land with the field live. Tapping the magnifier must always show a
+            // search interface — never a leftover Now Playing surface behind it.
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            focused = true
         }
     }
 

@@ -224,7 +224,7 @@ struct HomeView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
                         ImportButtons()
-                        InitialsBadge(text: "MT")
+                        EQHeaderButton()
                     }
                 }
             }
@@ -324,23 +324,46 @@ struct HomeView: View {
     }
 }
 
-struct InitialsBadge: View {
-    var text: String
+/// Top-right control: the profile badge was pointless in an app with no account,
+/// so it is now the EQ/DSP entry point — frosted circle, same tap physics.
+struct EQHeaderButton: View {
+    @EnvironmentObject private var player: PlaybackController
+    @State private var showDSP = false
 
     var body: some View {
-        Text(text)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 36, height: 36)
-            .background(
-                LinearGradient(
-                    colors: [Color(hex: 0x3A2B4E), Color(hex: 0x1B2A44)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: Circle()
-            )
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+        Button {
+            Haptics.impact(.light)
+            showDSP = true
+        } label: {
+            Image(systemName: "slider.vertical.3")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.tactile)
+        .accessibilityLabel("Equalizer dan DSP")
+        .sheet(isPresented: $showDSP) {
+            DSPSheet(eq: player.eqStore)
+                .environmentObject(player)
+                .presentationDetents([.fraction(0.72), .large])
+                .presentationDragIndicator(.hidden)
+                .presentationCornerRadius(28)
+                .presentationBackground(.ultraThinMaterial)
+        }
+    }
+}
+
+struct VersionFooter: View {
+    var body: some View {
+        Text("Music Tape v\(AppInfo.version)")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(AM.quaternary)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 26)
+            .accessibilityLabel("Versi aplikasi \(AppInfo.version)")
     }
 }
 
@@ -399,6 +422,8 @@ struct LibraryView: View {
                             message: "Belum ada file audio. Impor folder dari Files untuk mulai."
                         )
                     }
+
+                    VersionFooter()
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 150)
@@ -407,7 +432,12 @@ struct LibraryView: View {
             .background(AM.bg)
             .navigationTitle("Perpustakaan")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { ImportButtons() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 12) {
+                        ImportButtons()
+                        EQHeaderButton()
+                    }
+                }
             }
             .overlay(alignment: .bottom) {
                 if library.isWorking {

@@ -7,16 +7,27 @@ import UniformTypeIdentifiers
 struct DocumentPicker: UIViewControllerRepresentable {
     enum Mode {
         case folder
-        case files(Int)
+        case files
+
+        /// Every type the app can decode, spelled out. `.audio` alone is not
+        /// enough: FLAC/OGG arrive as third-party or untyped documents and the
+        /// picker greys them out unless the concrete type is listed too.
+        static var audioTypes: [UTType] {
+            var types: [UTType] = [.audio, .mp3, .wav, .aiff, .mpeg4Audio]
+            for ext in ["flac", "oga", "ogg", "opus", "m4a", "alac", "aif", "aifc", "caf", "wave", "mp4"] {
+                if let type = UTType(filenameExtension: ext) { types.append(type) }
+            }
+            // Last resort so a provider that tags a file as plain data still lets
+            // the user reach it; ImportEngine filters by extension afterwards.
+            types.append(.data)
+            var seen = Set<String>()
+            return types.filter { seen.insert($0.identifier).inserted }
+        }
 
         var contentTypes: [UTType] {
             switch self {
-            case .folder:
-                return [.folder]
-            case .files:
-                // `.data` keeps FLAC/OGG pickable even when a third-party app
-                // tags them awkwardly; ImportEngine filters by extension.
-                return [.audio, .data]
+            case .folder: return [.folder]
+            case .files: return Self.audioTypes
             }
         }
 
@@ -36,9 +47,13 @@ struct DocumentPicker: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        // `asCopy: true` is the whole fix for "import did nothing": without it the
+        // URLs are security-scoped references that iOS revokes as soon as the
+        // picker closes, so tag reads and playback fail later. A copy lives in our
+        // container and LibraryStore moves it into Documents/Music.
         let picker = UIDocumentPickerViewController(
             forOpeningContentTypes: mode.contentTypes,
-            asCopy: false
+            asCopy: true
         )
         picker.allowsMultipleSelection = mode.allowsMultiple
         picker.shouldShowFileExtensions = true
@@ -82,7 +97,7 @@ struct ImportButtons: View {
                 Label("Impor Folder", systemImage: "folder.badge.plus")
             }
             Button {
-                picker = .files(0)
+                picker = .files
             } label: {
                 Label("Impor File Audio", systemImage: "doc.badge.plus")
             }

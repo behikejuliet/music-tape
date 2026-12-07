@@ -31,14 +31,24 @@ final class LibraryStore: ObservableObject {
 
     private let root: URL
     private let snapshotURL: URL
+    /// Everything the user imports is copied here. `asCopy: true` hands us a
+    /// temporary file that iOS deletes when the picker session ends, so the
+    /// bytes have to live inside our own container before tags are read — this
+    /// is what made FLAC imports vanish and the picker look broken.
+    private let musicDirectory: URL
     private let defaults = UserDefaults.standard
     private let io = DispatchQueue(label: "dev.zakif.musictape.library", qos: .userInitiated)
+
+    static let managedSourceName = "Music Tape"
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         root = support.appendingPathComponent("MusicTape", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         snapshotURL = root.appendingPathComponent("library.json")
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        musicDirectory = documents.appendingPathComponent("Music", isDirectory: true)
+        try? FileManager.default.createDirectory(at: musicDirectory, withIntermediateDirectories: true)
         load()
     }
 
@@ -93,8 +103,17 @@ final class LibraryStore: ObservableObject {
 
     func resolveURL(for track: Track) -> URL? {
         guard let source = sources.first(where: { $0.id == track.sourceID }) else { return nil }
-        guard let base = resolve(bookmark: source.bookmark) else { return nil }
-        return base.appendingPathComponent(track.relativePath)
+        if let base = resolve(bookmark: source.bookmark) {
+            let url = base.appendingPathComponent(track.relativePath)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        // Managed imports live in our own Documents/Music; a stale bookmark must
+        // never make a perfectly present file unplayable.
+        if source.displayName == Self.managedSourceName {
+            let url = musicDirectory.appendingPathComponent(track.relativePath)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return nil
     }
 
     func resolve(bookmark: Data) -> URL? {
@@ -110,76 +129,87 @@ final class LibraryStore: ObservableObject {
 
     // MARK: Import
 
+    /// Folder and multi-file picks take the same path: copy into Documents/Music,
+    /// then read tags from the copy. Nothing keeps a reference into the picker's
+    /// sandbox, so an import can never half-succeed and leave dead rows behind.
     func importFolder(at url: URL, displayName: String? = nil) {
-        guard let bookmark = try? url.bookmarkData() else {
-            alert = LibraryAlert(title: "Tidak bisa mengakses folder", message: "iOS menolak bookmark untuk \(url.lastPathComponent).")
-            return
-        }
-        let source = LibrarySource(
-            id: UUID(),
-            bookmark: bookmark,
-            displayName: displayName ?? url.lastPathComponent,
-            isFolder: true,
-            addedAt: Date()
-        )
-        add(source: source, url: url)
+        importPicked([url], isFolder: true)
     }
 
     func importFiles(at urls: [URL]) {
-        for url in urls {
-            guard let bookmark = try? url.bookmarkData() else { continue }
-            let source = LibrarySource(
-                id: UUID(),
-                bookmark: bookmark,
-                displayName: url.lastPathComponent,
-                isFolder: false,
-                addedAt: Date()
-            )
-            add(source: source, url: url)
-        }
+        importPicked(urls, isFolder: false)
     }
 
-    private func add(source: LibrarySource, url: URL) {
+    private func managedSource() -> LibrarySource {
+        if let existing = sources.first(where: { $0.displayName == Self.managedSourceName }) {
+            return existing
+        }
+        let source = LibrarySource(
+            id: UUID(),
+            bookmark: (try? musicDirectory.bookmarkData()) ?? Data(),
+            displayName: Self.managedSourceName,
+            isFolder: true,
+            addedAt: Date()
+        )
+        sources.append(source)
+        save()
+        return source
+    }
+
+    private func importPicked(_ urls: [URL], isFolder: Bool) {
+        guard !urls.isEmpty else { return }
+        let source = managedSource()
         isWorking = true
-        statusLine = "Memindai \(source.displayName)…"
+        statusLine = "Mengimpor…"
 
-        let existing = Set(tracks.filter { $0.sourceID == source.id }.map(\.relativePath))
+        let destination = musicDirectory
+        let existing = Set(tracks.map(\.relativePath))
 
-        io.async { [weak self] in
-            guard let scoped = ScopedAccess(url) else {
-                Task { @MainActor [weak self] in
-                    self?.finish(imported: [], warnings: ["Akses folder ditolak."], source: nil)
+        io.async {
+            var added: [Track] = []
+            var warnings: [String] = []
+
+            for url in urls {
+                let scoped = ScopedAccess(url)
+                let candidates = ImportEngine.audioFiles(in: url, isFolder: isFolder)
+                if candidates.isEmpty {
+                    warnings.append("\(url.lastPathComponent) tidak berisi file audio yang didukung.")
                 }
-                return
+                for candidate in candidates {
+                    guard let saved = ImportEngine.adopt(candidate.url, into: destination, relative: candidate.relative) else {
+                        warnings.append("Gagal menyalin \(candidate.url.lastPathComponent)")
+                        continue
+                    }
+                    if existing.contains(saved.relative) { continue }
+                    if let track = ImportEngine.track(url: saved.url, relative: saved.relative, sourceID: source.id) {
+                        added.append(track)
+                    } else {
+                        warnings.append("Gagal membaca \(candidate.url.lastPathComponent)")
+                    }
+                }
+                withExtendedLifetime(scoped) {}
             }
-            let result = ImportEngine.scan(
-                url: scoped.url,
-                sourceID: source.id,
-                isFolder: source.isFolder,
-                existingRelativePaths: existing
-            )
-            let warnings = result.warnings
+
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.sources.append(source)
-                self.tracks.append(contentsOf: result.tracks)
+                self.tracks.append(contentsOf: added)
                 self.save()
-                self.finish(imported: result.tracks, warnings: warnings, source: source)
+                self.finish(imported: added, warnings: warnings)
             }
         }
     }
 
-    private func finish(imported: [Track], warnings: [String], source: LibrarySource?) {
+    private func finish(imported: [Track], warnings: [String]) {
         isWorking = false
         statusLine = ""
         if imported.isEmpty {
-            if let source {
+            if !warnings.isEmpty {
+                alert = LibraryAlert(title: "Impor gagal", message: warnings.prefix(6).joined(separator: "\n"))
+            } else {
                 alert = LibraryAlert(
                     title: "Tidak ada audio baru",
-                    message: "\(source.displayName) tidak berisi file audio baru (FLAC, WAV, AIFF, MP3, M4A, ALAC, OGG)."
+                    message: "File yang dipilih sudah ada di perpustakaan (FLAC, WAV, AIFF, MP3, M4A, ALAC, OGG)."
                 )
-            } else if !warnings.isEmpty {
-                alert = LibraryAlert(title: "Impor gagal", message: warnings.joined(separator: "\n"))
             }
         } else {
             Haptics.success()

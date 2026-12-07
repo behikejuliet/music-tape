@@ -269,6 +269,76 @@ enum ImportEngine {
         return [url]
     }
 
+    /// Flat list of supported audio files plus the path each one keeps inside the
+    /// managed Music directory.
+    static func audioFiles(in url: URL, isFolder: Bool) -> [(url: URL, relative: String)] {
+        if !isFolder {
+            guard audioExtensions.contains(url.pathExtension.lowercased()) else { return [] }
+            return [(url, url.lastPathComponent)]
+        }
+
+        let keys: [URLResourceKey] = [.isRegularFileKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+
+        let base = url.standardizedFileURL.path
+        var found: [(url: URL, relative: String)] = []
+        for case let fileURL as URL in enumerator {
+            guard audioExtensions.contains(fileURL.pathExtension.lowercased()) else { continue }
+            guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
+            let full = fileURL.standardizedFileURL.path
+            let relative = full.hasPrefix(base)
+                ? String(full.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                : fileURL.lastPathComponent
+            found.append((fileURL, relative))
+        }
+        return found.sorted { $0.relative.localizedStandardCompare($1.relative) == .orderedAscending }
+    }
+
+    /// Copies a picked file into the app container. Returns the copy plus its path
+    /// relative to `directory`, or nil when the copy fails.
+    static func adopt(_ source: URL, into directory: URL, relative: String) -> (url: URL, relative: String)? {
+        let trimmed = relative.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let leaf = trimmed.isEmpty ? source.lastPathComponent : trimmed
+        var target = directory.appendingPathComponent(leaf)
+        try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        if source.standardizedFileURL.path == target.standardizedFileURL.path {
+            return (target, leaf)
+        }
+
+        if FileManager.default.fileExists(atPath: target.path) {
+            let folder = target.deletingLastPathComponent()
+            let stem = target.deletingPathExtension().lastPathComponent
+            let ext = target.pathExtension
+            var counter = 2
+            repeat {
+                let name = ext.isEmpty ? "\(stem) \(counter)" : "\(stem) \(counter).\(ext)"
+                target = folder.appendingPathComponent(name)
+                counter += 1
+            } while FileManager.default.fileExists(atPath: target.path) && counter < 1_000
+        }
+
+        do {
+            try FileManager.default.copyItem(at: source, to: target)
+        } catch {
+            return nil
+        }
+
+        let relativePath = target.path.hasPrefix(directory.path)
+            ? String(target.path.dropFirst(directory.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            : leaf
+        return (target, relativePath)
+    }
+
+    /// Public entry point for the import pipeline (`makeTrack` stays private).
+    static func track(url: URL, relative: String, sourceID: UUID) -> Track? {
+        makeTrack(url: url, relative: relative, sourceID: sourceID)
+    }
+
     private static func makeTrack(url: URL, relative: String, sourceID: UUID) -> Track? {
         let scoped = ScopedAccess(url)
         defer { _ = scoped }

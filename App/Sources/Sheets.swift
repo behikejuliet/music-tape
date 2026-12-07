@@ -190,23 +190,29 @@ struct DSPSheet: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
-            Button {
-                Haptics.impact(.medium)
-                withAnimation(Motion.bouncy) { eq.settings.reset() }
-            } label: {
-                Label("Reset", systemImage: "arrow.counterclockwise")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(Color.white.opacity(0.10), in: Capsule(style: .continuous))
-            }
-            .buttonStyle(.tactile)
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Button {
+                    Haptics.impact(.medium)
+                    withAnimation(Motion.bouncy) { eq.settings.reset() }
+                } label: {
+                    Label("Reset", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.10), in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.tactile)
 
-            Text(eq.settings.isEnabled ? "Aktif" : "Nonaktif")
-                .font(Typo.caption)
-                .foregroundStyle(AM.tertiary)
+                Text(eq.settings.isEnabled ? "Aktif" : "Nonaktif")
+                    .font(Typo.caption)
+                    .foregroundStyle(AM.tertiary)
+            }
+
+            Text("Music Tape v\(AppInfo.version)")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(AM.quaternary)
         }
         .padding(.horizontal, AM.gutter)
     }

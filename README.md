@@ -92,9 +92,14 @@ state musik; `ArtworkStore` hanya cache disk/memori.
 
 ## File & metadata
 
-- Impor folder (`UIDocumentPicker`, `asCopy: false`) atau multi-file. **Tidak ada
-  penyalinan**: yang disimpan hanya security-scoped bookmark, track menyimpan path
-  relatif. File asli tetap di tempatnya, jadi tidak ada duplikasi storage.
+- Impor folder atau multi-file lewat `UIDocumentPicker` dengan `asCopy: true` dan
+  daftar tipe eksplisit (`audio`, `mp3`, `wav`, `aiff`, `mpeg4Audio`, `flac`, `ogg`,
+  `opus`, `m4a`, `alac`, `caf`, …). Hasil pick di-**salin ke `Documents/Music/`**
+  aplikasi, lalu tag dibaca dari salinan itu — jadi tidak ada lagi file yang hilang
+  karena iOS mencabut akses security-scoped begitu picker ditutup. Satu sumber
+  "Music Tape" menaungi semua salinan, dan `resolveURL` tetap punya fallback ke
+  direktori itu kalau bookmark basi. Konsekuensinya: file tersimpan dua kali di
+  device (asli + salinan aplikasi).
 - Tag dibaca langsung dari byte file (tanpa AVFoundation): ID3v2.2/2.3/2.4 + APIC,
   FLAC VORBIS_COMMENT + PICTURE + STREAMINFO, MP4/M4A `ilst` + `stsd` (alac/mp4a),
   RIFF/WAV `fmt ` + `INFO` + id3, AIFF `COMM` (80-bit extended), CAF `desc`,
