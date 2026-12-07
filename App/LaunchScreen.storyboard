@@ -26,12 +26,6 @@
                             <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="bar-01" userLabel="Accent Bar">
                                 <rect key="frame" x="161" y="441" width="72" height="8"/>
                                 <color key="backgroundColor" red="0.98039215686274506" green="0.17647058823529413" blue="0.28235294117647058" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
-                                <userDefinedRuntimeAttributes>
-                                    <userDefinedRuntimeAttribute type="number" keyPath="layer.cornerRadius">
-                                        <real key="value" value="4"/>
-                                    </userDefinedRuntimeAttribute>
-                                    <userDefinedRuntimeAttribute type="boolean" keyPath="layer.masksToBounds" value="YES"/>
-                                </userDefinedRuntimeAttributes>
                                 <constraints>
                                     <constraint firstAttribute="width" constant="72" id="cn-bw"/>
                                     <constraint firstAttribute="height" constant="8" id="cn-bh"/>
