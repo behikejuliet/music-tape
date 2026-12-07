@@ -420,7 +420,7 @@ struct LibraryView: View {
     }
 }
 
-struct LibraryRoute: Hashable {
+enum LibraryRoute: Hashable {
     case playlists, artists, albums, songs
 }
 
