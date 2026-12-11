@@ -54,6 +54,11 @@ jobs:
           swiftc App/Sources/AudioLevelMeter.swift Tests/AudioLevelMeterTests.swift -o "$RUNNER_TEMP/meter-tests"
           "$RUNNER_TEMP/meter-tests"
 
+      - name: test queue operations
+        run: |
+          swiftc App/Sources/QueueOperations.swift Tests/QueueOperationsTests.swift -o "$RUNNER_TEMP/queue-tests"
+          "$RUNNER_TEMP/queue-tests"
+
       - name: icon
         run: |
           [ -f App/Assets.xcassets/AppIcon.appiconset/AppIcon.png ] || python3 scripts/make_icon.py

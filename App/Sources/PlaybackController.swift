@@ -146,18 +146,16 @@ final class PlaybackController: ObservableObject {
 
     func removeUpcoming(at offsets: IndexSet) {
         let start = index + 1
-        for offset in offsets.sorted(by: >) where start + offset < queue.count && offset >= 0 {
-            queue.remove(at: start + offset)
-        }
+        guard start <= queue.count else { return }
+        let upcoming = QueueOperations.removing(Array(queue[start...]), offsets: offsets)
+        queue.replaceSubrange(start..<queue.count, with: upcoming)
         saveQueue()
     }
 
     func moveUpcoming(from offsets: IndexSet, to destination: Int) {
         let start = index + 1
         guard start <= queue.count else { return }
-        var upcoming = Array(queue[start...])
-        guard offsets.allSatisfy({ upcoming.indices.contains($0) }), destination >= 0, destination <= upcoming.count else { return }
-        upcoming.move(fromOffsets: offsets, toOffset: destination)
+        let upcoming = QueueOperations.moving(Array(queue[start...]), offsets: offsets, destination: destination)
         queue.replaceSubrange(start..<queue.count, with: upcoming)
         saveQueue()
     }
