@@ -181,6 +181,7 @@ struct PlayerSurface: View {
     @State private var showDSP = false
     @State private var showQueue = false
     @State private var showInfo = false
+    @State private var showLyrics = false
 
     private var morph: CGFloat { animator.value }
 
@@ -501,8 +502,9 @@ struct PlayerSurface: View {
     private var bottomRow: some View {
         HStack {
             PlayerIconButton(symbol: "quote.bubble", size: 19, weight: .regular) {
-                showInfo = true
+                showLyrics = true
             }
+            .accessibilityLabel("Lirik")
             Spacer()
             PlayerIconButton(symbol: "slider.horizontal.3", size: 20, weight: .regular) {
                 Haptics.impact(.light)
@@ -539,6 +541,11 @@ struct PlayerSurface: View {
                     .presentationDetents([.medium, .large])
                     .presentationCornerRadius(28)
                     .presentationBackground(.ultraThinMaterial)
+            }
+        }
+        .fullScreenCover(isPresented: $showLyrics) {
+            if let track = player.current {
+                LyricsView(track: track).environmentObject(player)
             }
         }
     }

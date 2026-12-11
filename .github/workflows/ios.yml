@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - "App/**"
+      - "Tests/**"
       - "scripts/**"
       - "project.yml"
       - "build_ipa.sh"
@@ -39,25 +40,8 @@ jobs:
           brew install xcodegen
           python3 --version
 
-      - name: test lyrics parser
-        run: |
-          swiftc App/Sources/LyricsParser.swift Tests/LyricsParserTests.swift -o "$RUNNER_TEMP/lyrics-tests"
-          "$RUNNER_TEMP/lyrics-tests"
-
-      - name: test EQ settings compatibility
-        run: |
-          swiftc App/Sources/EQSettings.swift Tests/EQSettingsTests.swift -o "$RUNNER_TEMP/eq-tests"
-          "$RUNNER_TEMP/eq-tests"
-
-      - name: test audio level meter
-        run: |
-          swiftc App/Sources/AudioLevelMeter.swift Tests/AudioLevelMeterTests.swift -o "$RUNNER_TEMP/meter-tests"
-          "$RUNNER_TEMP/meter-tests"
-
-      - name: test queue operations
-        run: |
-          swiftc App/Sources/QueueOperations.swift Tests/QueueOperationsTests.swift -o "$RUNNER_TEMP/queue-tests"
-          "$RUNNER_TEMP/queue-tests"
+      - name: test seven Swift suites including audio rendering
+        run: python3 scripts/run_tests.py
 
       - name: icon
         run: |
@@ -86,13 +70,34 @@ jobs:
         run: python3 scripts/pack_ipa.py pack "$APP_PATH" dist/MusicTape-unsigned.ipa
 
       - name: verify ipa
-        run: python3 scripts/pack_ipa.py verify dist/MusicTape-unsigned.ipa --expect-bundle-id dev.zakif.musictape
+        run: |
+          python3 scripts/pack_ipa.py verify dist/MusicTape-unsigned.ipa --expect-bundle-id dev.zakif.musictape
+          python3 -c "import plistlib; p=plistlib.load(open('$APP_PATH/Info.plist','rb')); assert p['CFBundleShortVersionString']=='1.2.0' and p['CFBundleVersion']=='3', p"
+          shasum -a 256 dist/MusicTape-unsigned.ipa > dist/SHA256SUMS.txt
+
+      - name: compiler diagnostics
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          log = Path('dist/xcodebuild.log')
+          if log.exists():
+              for line in [s for s in log.read_text(errors='replace').splitlines() if 'error:' in s][-20:]:
+                  print('::error::' + line.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
           name: MusicTape-unsigned
           path: dist/MusicTape-unsigned.ipa
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-diagnostics
+          path: dist/*.log
+          if-no-files-found: ignore
 
       # Only a successful main-branch build may replace the public release.
       #   .../releases/download/latest-build/MusicTape-unsigned.ipa

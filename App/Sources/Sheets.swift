@@ -8,6 +8,7 @@ struct DSPSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var namingPreset = false
     @State private var presetName = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView {
@@ -23,6 +24,7 @@ struct DSPSheet: View {
                 bands
                 headroom
                 effects
+                playback
                 footer
             }
             .padding(.top, 6)
@@ -34,6 +36,7 @@ struct DSPSheet: View {
             TextField("Nama preset", text: $presetName)
             Button("Batal", role: .cancel) { presetName = "" }
             Button("Simpan") { eq.savePreset(name: presetName); presetName = "" }
+                .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: {
             Text("Preset menyimpan pengaturan equalizer dan efek saat ini.")
         }
@@ -53,6 +56,7 @@ struct DSPSheet: View {
             Toggle("", isOn: $eq.settings.isEnabled)
                 .labelsHidden()
                 .tint(AM.red)
+                .accessibilityLabel("Equalizer dan bass boost")
             Button {
                 Haptics.tick()
                 dismiss()
@@ -76,7 +80,7 @@ struct DSPSheet: View {
                     let selected = eq.settings.preset == preset
                     Button {
                         Haptics.impact(.light)
-                        withAnimation(Motion.bouncy) {
+                        withAnimation(reduceMotion ? nil : Motion.bouncy) {
                             eq.settings.apply(preset)
                         }
                     } label: {
@@ -177,7 +181,7 @@ struct DSPSheet: View {
 
             EffectSlider(
                 title: "Preamp",
-                subtitle: "Atur ruang headroom sebelum limiter",
+                subtitle: "Gain sebelum EQ · headroom boost ditambahkan otomatis",
                 value: $eq.settings.preamp,
                 range: -12...0,
                 unit: "dB",
@@ -254,6 +258,31 @@ struct DSPSheet: View {
         }
     }
 
+    private var playback: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Transisi Pemutaran").font(.headline)
+            Picker("Mode transisi", selection: $player.transition.mode) {
+                ForEach(TransitionMode.allCases) { mode in Text(mode.label).tag(mode) }
+            }
+            .pickerStyle(.segmented)
+            if player.transition.mode == .crossfade {
+                HStack {
+                    Text("Durasi crossfade")
+                    Spacer()
+                    Text("\(Int(player.transition.boundedSeconds)) detik").monospacedDigit()
+                }.font(.subheadline)
+                Slider(value: $player.transition.seconds, in: 1...12, step: 1)
+                    .tint(AM.red)
+                    .accessibilityLabel("Durasi crossfade dalam detik")
+            }
+            Text("Gapless menjadwalkan batas asli; crossfade menumpuk dua lagu. Lagu pendek memakai overlap lebih singkat. Bila preload terlambat atau file rusak, pergantian kembali normal atau berhenti dengan pesan. Keheningan bawaan file tidak dipotong; padding MP3/AAC dan perubahan rute dapat menyisakan jeda.")
+                .font(Typo.caption).foregroundStyle(AM.secondary)
+        }
+        .padding(16)
+        .glassCard(radius: 18, opacity: 0.04)
+        .padding(.horizontal, AM.gutter)
+    }
+
     private func levelRow(_ title: String, reading: AudioLevelMeter.Reading) -> some View {
         HStack {
             Text(title)
@@ -270,7 +299,7 @@ struct DSPSheet: View {
             HStack(spacing: 12) {
                 Button {
                     Haptics.impact(.medium)
-                    withAnimation(Motion.bouncy) { eq.settings.reset() }
+                    withAnimation(reduceMotion ? nil : Motion.bouncy) { eq.settings.reset() }
                 } label: {
                     Label("Reset", systemImage: "arrow.counterclockwise")
                         .font(.system(size: 14, weight: .semibold))
@@ -301,6 +330,7 @@ struct BandSlider: View {
     var label: String
     var delay: Double
     var onChange: (Double) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var gainLabel: String {
         let rounded = (gain * 10).rounded() / 10
@@ -351,7 +381,17 @@ struct BandSlider: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .animation(Motion.bouncy.delay(delay), value: gain)
+        .animation(reduceMotion ? nil : Motion.bouncy.delay(delay), value: gain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Equalizer \(label) hertz")
+        .accessibilityValue("\(gainLabel) desibel")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onChange(min(12, gain + 0.5))
+            case .decrement: onChange(max(-12, gain - 0.5))
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -506,6 +546,7 @@ struct EffectSlider: View {
             }
             Slider(value: $value, in: range)
                 .tint(tint)
+                .accessibilityLabel(title)
         }
     }
 }
@@ -539,6 +580,7 @@ struct QueueSheet: View {
                         .background(Color.white.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.tactile)
+                .accessibilityLabel(player.shuffle ? "Matikan acak" : "Acak lagu berikutnya")
                 Button(editMode == .active ? "Selesai" : "Ubah") {
                     editMode = editMode == .active ? .inactive : .active
                 }
@@ -553,6 +595,7 @@ struct QueueSheet: View {
                         .background(Color.white.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.tactile)
+                .accessibilityLabel("Tutup antrean")
             }
             .padding(.horizontal, AM.gutter)
             .padding(.top, 18)

@@ -6,7 +6,7 @@ import MediaPlayer
 
 /// AVAudioEngine graph:
 ///
-///     player ──(file format)──> preMixer ──(48 kHz stereo)──> EQ(11) ──> reverb
+///     two streaming decks -> stereo preMixer -> EQ(11) -> reverb
 ///        ──> delay ──> peak limiter ──> mainMixer ──> output
 ///
 /// The pre-mixer exists for one reason: it converts *any* file format (mono,
@@ -29,7 +29,6 @@ final class AudioEngineService {
     }
 
     let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
     private let preMixer = AVAudioMixerNode()
     private let eq = AVAudioUnitEQ(numberOfBands: 11)
     private let reverb = AVAudioUnitReverb()
@@ -40,27 +39,34 @@ final class AudioEngineService {
     private let postMeter = AudioLevelMeter()
 
     private(set) var processingFormat: AVAudioFormat
-    private(set) var duration: Double = 0
-    private(set) var sampleRate: Double = 44_100
-
-    private var file: AVAudioFile?
+    var duration: Double { decks[active].duration }
+    var sampleRate: Double { decks[active].sampleRate }
+    private var decks: [AudioDeck] = []
+    private var active = 0
+    private var outgoing: Int?
+    private var fadeStart: Double = 0
+    private var fadeLength: Double = 0
+    private var scheduledStart: Double?
+    private var scheduledOverlap: Double = 0
+    private var standbyKey: String?
+    private var desiredNext: (url: URL, key: String)?
     private let preloadQueue = DispatchQueue(label: "dev.zakif.musictape.preload", qos: .userInitiated)
     private var preloadGeneration = 0
-    private var preloadTarget: URL?
-    private var preloaded: (url: URL, file: AVAudioFile)?
-    private var vorbis: VorbisDecoder?
-    private var oggQueue = DispatchQueue(label: "dev.zakif.musictape.ogg", qos: .userInitiated)
-    private var oggTimer: DispatchSourceTimer?
-    private var oggPending = 0
-    private var oggFinished = false
-    private var base: Double = 0
-    private var generation = 0
+    private var transitionTimer: DispatchSourceTimer?
     private var loaded = false
+    private var playing = false
+    private var settings = EQSettings()
+    private var appVolume: Double = 0.85
+    private var dspTimer: Timer?
+    private var appliedRoom: ReverbRoom = .mediumHall
+    private var transitionSettings = TransitionSettings()
 
     var onFinish: (() -> Void)?
     var onSpectrum: ((AVAudioPCMBuffer) -> Void)?
+    var onTransition: ((String) -> Void)?
+    var onPreparationError: ((String) -> Void)?
 
-    var isPlaying: Bool { player.isPlaying }
+    var isPlaying: Bool { playing }
 
     init() {
         let sessionRate = AVAudioSession.sharedInstance().sampleRate
@@ -71,6 +77,15 @@ final class AudioEngineService {
         limiter = AudioEngineService.makeLimiter()
         buildGraph()
         configureEQ()
+        for index in decks.indices {
+            decks[index].onFinish = { [weak self] in self?.deckFinished(index) }
+            decks[index].onReady = { [weak self] in self?.serviceTransitions() }
+        }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in self?.serviceTransitions() }
+        timer.resume()
+        transitionTimer = timer
     }
 
     // MARK: Graph
@@ -87,7 +102,6 @@ final class AudioEngineService {
     }
 
     private func buildGraph() {
-        engine.attach(player)
         engine.attach(preMixer)
         engine.attach(eq)
         engine.attach(reverb)
@@ -100,6 +114,9 @@ final class AudioEngineService {
         engine.connect(reverb, to: delay, format: format)
         engine.connect(delay, to: limiter, format: format)
         engine.connect(limiter, to: engine.mainMixerNode, format: format)
+
+        decks = [AudioDeck(engine: engine, destination: preMixer, bus: 0, format: format),
+                 AudioDeck(engine: engine, destination: preMixer, bus: 1, format: format)]
 
         engine.prepare()
     }
@@ -169,212 +186,207 @@ final class AudioEngineService {
 
     // MARK: Loading
 
-    /// Open the next native file off the main thread. This reduces loading work
-    /// at the boundary but does not itself provide gapless playback.
-    func prepareNext(url: URL?) {
-        guard preloadTarget != url else { return }
+    func prepareNext(url: URL?, key: String? = nil) {
+        let next = url.flatMap { url in key.map { (url: url, key: $0) } }
+        guard desiredNext?.url != next?.url || desiredNext?.key != next?.key else { return }
+        desiredNext = next
+        invalidateStandby()
+        prepareStandby()
+    }
+
+    private func invalidateStandby() {
         preloadGeneration += 1
+        scheduledStart = nil
+        standbyKey = nil
+        if outgoing == nil { decks[1 - active].clear() }
+    }
+
+    private func prepareStandby() {
+        guard outgoing == nil, let next = desiredNext, standbyKey == nil else { return }
         let token = preloadGeneration
-        preloadTarget = url
-        preloaded = nil
-        guard let url else { return }
+        standbyKey = next.key
         preloadQueue.async { [weak self] in
-            let handle = try? AVAudioFile(forReading: url)
+            let result = Result { try AudioDeck.Asset(url: next.url) }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.preloadGeneration == token,
-                      self.preloadTarget == url, let handle else { return }
-                self.preloaded = (url, handle)
-            }
-        }
-    }
-
-    func load(url: URL) throws {
-        let prepared = preloaded?.url == url ? preloaded?.file : nil
-        preloadGeneration += 1
-        preloadTarget = nil
-        preloaded = nil
-        stop()
-        generation += 1
-        loaded = false
-        file = nil
-        vorbis = nil
-        oggTimer?.cancel()
-        oggTimer = nil
-        oggPending = 0
-        oggFinished = false
-
-        if FileManager.default.fileExists(atPath: url.path), let handle = prepared ?? (try? AVAudioFile(forReading: url)) {
-            file = handle
-            let format = handle.processingFormat
-            sampleRate = format.sampleRate
-            duration = format.sampleRate > 0 ? Double(handle.length) / format.sampleRate : 0
-            connectPlayer(format: format)
-            loaded = true
-            scheduleNative(from: 0)
-        } else if let decoder = VorbisDecoder(url: url) {
-            vorbis = decoder
-            sampleRate = decoder.sampleRate
-            duration = decoder.sampleRate > 0 ? Double(decoder.totalFrames) / decoder.sampleRate : 0
-            let format = AVAudioFormat(
-                standardFormatWithSampleRate: decoder.sampleRate,
-                channels: AVAudioChannelCount(decoder.channels)
-            ) ?? processingFormat
-            connectPlayer(format: format)
-            loaded = true
-            base = 0
-            startOggPump()
-        } else {
-            throw EngineError.unsupported(url.lastPathComponent)
-        }
-
-        try startEngineIfNeeded()
-        installTapIfNeeded()
-    }
-
-    private func connectPlayer(format: AVAudioFormat) {
-        player.stop()
-        engine.disconnectNodeOutput(player)
-        engine.connect(player, to: preMixer, format: format)
-    }
-
-    private func scheduleNative(from seconds: Double) {
-        guard let file else { return }
-        let rate = file.processingFormat.sampleRate
-        let total = file.length
-        let startFrame = AVAudioFramePosition(max(0, seconds) * rate)
-        guard startFrame < total else { return }
-        let remaining = total - startFrame
-        let frames = AVAudioFrameCount(min(remaining, AVAudioFramePosition(UInt32.max)))
-        base = max(0, seconds)
-        let token = generation
-        player.scheduleSegment(
-            file,
-            startingFrame: startFrame,
-            frameCount: frames,
-            at: nil,
-            completionCallbackType: .dataPlayedBack
-        ) { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self, self.generation == token, self.loaded else { return }
-                self.onFinish?()
-            }
-        }
-    }
-
-    // MARK: Vorbis streaming
-
-    private func startOggPump() {
-        // A second pump would double the decoded buffers and leak the first
-        // dispatch source; seeking restarts the pump, so replace it outright.
-        oggTimer?.cancel()
-        oggTimer = nil
-
-        let timer = DispatchSource.makeTimerSource(queue: oggQueue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(90), leeway: .milliseconds(20))
-        timer.setEventHandler { [weak self] in self?.pumpOgg() }
-        timer.resume()
-        oggTimer = timer
-    }
-
-    /// Keeps three decoded buffers in flight. Decoding is ~50x faster than
-    /// realtime, so 270 ms of lookahead never starves the render thread.
-    private func pumpOgg() {
-        guard let decoder = vorbis else { return }
-        while oggPending < 3 && !oggFinished {
-            guard let buffer = decoder.readBuffer(frames: 8_192) else {
-                oggFinished = true
-                break
-            }
-            if buffer.frameLength == 0 {
-                oggFinished = true
-                break
-            }
-            oggPending += 1
-            let token = generation
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.generation == token else { return }
-                self.player.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataRendered) { [weak self] _ in
-                    DispatchQueue.main.async {
-                        guard let self, self.generation == token else { return }
-                        self.oggPending = max(0, self.oggPending - 1)
-                        if self.oggFinished && self.oggPending == 0 {
-                            self.onFinish?()
-                        }
-                    }
+                guard let self, self.preloadGeneration == token, self.desiredNext?.key == next.key else { return }
+                switch result {
+                case .success(let asset):
+                    self.decks[1 - self.active].load(asset)
+                case .failure(let error):
+                    self.onPreparationError?("Lagu berikutnya gagal disiapkan: \(error.localizedDescription)")
                 }
             }
         }
     }
 
+    func load(url: URL) throws {
+        stop()
+        loaded = false
+        let asset = try AudioDeck.Asset(url: url)
+        decks[active].load(asset)
+        loaded = true
+        try startEngineIfNeeded()
+        installTapIfNeeded()
+    }
+
+    func setTransition(_ settings: TransitionSettings) {
+        guard transitionSettings != settings else { return }
+        serviceTransitions()
+        transitionSettings = settings
+        // A fade already audible finishes normally. A future start is rebuilt.
+        if outgoing == nil {
+            invalidateStandby()
+            prepareStandby()
+        }
+    }
+
+    private func serviceTransitions() {
+        guard loaded, playing else { return }
+        if let old = outgoing {
+            let progress = fadeLength > 0 ? (decks[old].currentTime - fadeStart) / fadeLength : 1
+            let gains = TransitionSettings.gains(progress: progress)
+            decks[old].player.volume = gains.outgoing
+            decks[active].player.volume = gains.incoming
+            if progress >= 1 || decks[old].finished { finishFade() }
+            return
+        }
+        if let start = scheduledStart {
+            if decks[active].currentTime >= start { promoteStandby() }
+            return
+        }
+        guard transitionSettings.mode != .off, standbyKey != nil,
+              decks[1 - active].ready, !decks[1 - active].finished else { return }
+        var overlap = transitionSettings.overlap(outgoing: duration, incoming: decks[1 - active].duration)
+        if overlap > 0 { overlap = min(overlap, max(0, duration - currentTime - 0.15)) }
+        let start = duration - overlap
+        guard start - currentTime <= 1.5 else { return }
+        // Never restart a device clock at a normal track boundary. Both players
+        // are scheduled on the same engine host clock before the boundary.
+        guard let when = decks[active].hostTime(at: start) else { return }
+        scheduledStart = start
+        scheduledOverlap = overlap
+        decks[1 - active].player.volume = overlap > 0 ? 0 : 1
+        decks[1 - active].play(at: when)
+    }
+
+    func synchronizeTransitions() { serviceTransitions() }
+
+    private func promoteStandby() {
+        guard let key = standbyKey, decks[1 - active].ready else { return }
+        let old = active
+        active = 1 - active
+        fadeStart = scheduledStart ?? decks[old].duration
+        fadeLength = scheduledOverlap
+        scheduledStart = nil
+        standbyKey = nil
+        desiredNext = nil
+        preloadGeneration += 1
+        if fadeLength > 0 { outgoing = old }
+        else { decks[old].clear(); decks[active].player.volume = 1 }
+        onTransition?(key)
+        serviceTransitions()
+    }
+
+    private func finishFade() {
+        if let outgoing { decks[outgoing].clear() }
+        outgoing = nil
+        decks[active].player.volume = 1
+        standbyKey = nil
+        prepareStandby()
+    }
+
+    private func deckFinished(_ deck: Int) {
+        guard loaded, playing else { return }
+        if deck == outgoing { finishFade(); return }
+        guard deck == active else { return }
+        if scheduledStart != nil { promoteStandby(); return }
+        // If a preload missed its deadline, fall back to an ordinary load. Do
+        // not silently skip a missing file or claim an uninterrupted boundary.
+        onFinish?()
+    }
+
     // MARK: Transport
 
     func play() throws {
+        guard loaded else { return }
         try startEngineIfNeeded()
-        player.play()
+        playing = true
+        decks[active].play()
+        if let outgoing { decks[outgoing].play() }
+        serviceTransitions()
     }
 
     func pause() {
-        player.pause()
+        serviceTransitions()
+        playing = false
+        decks[active].pause()
+        if let outgoing { decks[outgoing].pause() }
+        else if scheduledStart != nil {
+            invalidateStandby()
+            prepareStandby()
+        }
     }
 
     func stop() {
-        player.stop()
+        playing = false
+        desiredNext = nil
+        outgoing = nil
+        invalidateStandby()
+        decks.forEach { $0.clear() }
+        loaded = false
     }
 
     var currentTime: Double {
-        guard loaded else { return 0 }
-        guard let nodeTime = player.lastRenderTime,
-              let playerTime = player.playerTime(forNodeTime: nodeTime) else {
-            return min(base, duration)
-        }
-        let rate = playerTime.sampleRate > 0 ? playerTime.sampleRate : sampleRate
-        let rendered = Double(playerTime.sampleTime) / rate
-        return max(0, min(base + rendered, duration))
+        loaded ? decks[active].currentTime : 0
     }
 
     func seek(to seconds: Double) {
-        guard loaded, duration > 0 else { return }
-        let target = max(0, min(seconds, max(0, duration - 0.05)))
-        let wasPlaying = player.isPlaying
-        player.stop()
-        generation += 1
-        base = target
-
-        if let vorbis {
-            _ = vorbis.seek(toFrame: Int64(target * vorbis.sampleRate))
-            oggPending = 0
-            oggFinished = false
-            startOggPump()
-        } else {
-            scheduleNative(from: target)
-        }
-
-        if wasPlaying { player.play() }
+        guard loaded, seconds.isFinite else { return }
+        if outgoing != nil { finishFade() }
+        invalidateStandby()
+        decks[active].seek(to: seconds)
+        prepareStandby()
     }
 
     // MARK: DSP
 
     func apply(_ settings: EQSettings) {
-        let bypass = settings.bypassEffects
-        let loudness = bypass ? 0 : Float(settings.loudness / 100)
-        for index in 0..<10 {
-            let band = eq.bands[index]
-            let compensation: Float = index == 0 ? 3 * loudness : (index == 9 ? 2 * loudness : 0)
-            let gain = settings.isEnabled && !bypass ? Float(max(-12, min(12, settings.gains[index]))) : 0
-            band.bypass = bypass || (!settings.isEnabled && compensation == 0)
-            band.gain = max(-12, min(12, gain + compensation))
+        self.settings = settings
+        if appliedRoom != settings.reverbRoom {
+            appliedRoom = settings.reverbRoom
+            reverb.loadFactoryPreset(Self.preset(for: settings.reverbRoom))
         }
-        let shelf = eq.bands[10]
-        shelf.bypass = bypass || !settings.isEnabled
-        shelf.gain = Float(max(0, min(12, settings.bassBoost)))
+        smoothDSP()
+    }
 
-        reverb.loadFactoryPreset(Self.preset(for: settings.reverbRoom))
-        reverb.wetDryMix = bypass ? 0 : Float(max(0, min(100, settings.reverbMix)))
-        delay.wetDryMix = bypass ? 0 : Float(max(0, min(30, settings.delayMix)))
-        delay.feedback = Float(8 + settings.delayMix)
-
-        applyLimiterPreGain(bypass ? 0 : Float(settings.limiterPreGain) - 3 * loudness)
-        eq.globalGain = 0
+    private func smoothDSP() {
+        dspTimer?.invalidate()
+        let systemVolume = Double(AVAudioSession.sharedInstance().outputVolume)
+        let target = DSPProfile(settings: settings, volume: appVolume * systemVolume)
+        let gains = eq.bands.map(\.gain)
+        let preamp = eq.globalGain
+        let wet = reverb.wetDryMix
+        let echo = delay.wetDryMix
+        let feedback = delay.feedback
+        let volume = engine.mainMixerNode.outputVolume
+        var step: Float = 0
+        let timer = Timer(timeInterval: 0.01, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            step += 1
+            let fraction = min(1, step / 8)
+            for index in 0..<11 {
+                self.eq.bands[index].bypass = false
+                self.eq.bands[index].gain = gains[index] + (target.gains[index] - gains[index]) * fraction
+            }
+            self.eq.globalGain = preamp + (target.preamp - preamp) * fraction
+            self.reverb.wetDryMix = wet + (target.reverb - wet) * fraction
+            self.delay.wetDryMix = echo + (target.delay - echo) * fraction
+            self.delay.feedback = feedback + (8 + target.delay - feedback) * fraction
+            self.engine.mainMixerNode.outputVolume = volume + (Float(self.appVolume) - volume) * fraction
+            if fraction >= 1 { timer.invalidate() }
+        }
+        dspTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private static func preset(for room: ReverbRoom) -> AVAudioUnitReverbPreset {
@@ -401,26 +413,33 @@ final class AudioEngineService {
     }
 
     func setVolume(_ volume: Double) {
-        engine.mainMixerNode.outputVolume = Float(max(0, min(1, volume)))
+        appVolume = volume.isFinite ? max(0, min(1, volume)) : 0.85
+        smoothDSP()
     }
 
     // MARK: Teardown
 
     func handleInterruptionBegan() {
-        player.pause()
+        pause()
     }
 
     func handleRouteChange() {
         guard loaded else { return }
-        let wasPlaying = player.isPlaying
+        let wasPlaying = playing
         let position = currentTime
+        pause()
         engine.stop()
         do {
             try engine.start()
             seek(to: position)
-            if wasPlaying { player.play() }
+            if wasPlaying { try play() }
         } catch {
             return
         }
+    }
+
+    deinit {
+        transitionTimer?.cancel()
+        dspTimer?.invalidate()
     }
 }

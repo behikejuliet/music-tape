@@ -91,8 +91,8 @@ struct Track: Identifiable, Codable, Hashable {
 
 // MARK: - Library source
 
-/// A user-granted location. Files are never copied into the sandbox: the
-/// bookmark is the source of truth and tracks store only relative paths.
+/// Imported sources. Managed imports are copied into Documents/Music; older
+/// external sources retain bookmarks. Tracks store source-relative paths.
 struct LibrarySource: Identifiable, Codable, Hashable {
     var id: UUID
     var bookmark: Data
@@ -156,7 +156,7 @@ enum RepeatMode: String, Codable {
 
 enum AppInfo {
     /// Mirrors CFBundleShortVersionString in Info.plist. One place to bump.
-    static let version = "1.1.0"
+    static let version = "1.2.0"
 }
 
 // MARK: - Palette

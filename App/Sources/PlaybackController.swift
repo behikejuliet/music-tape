@@ -4,13 +4,6 @@ import UIKit
 import Combine
 import SwiftUI
 
-private struct QueueSnapshot: Codable {
-    var trackIDs: [UUID]
-    var index: Int
-    var position: Double
-    var repeatMode: RepeatMode
-}
-
 // MARK: - PlaybackController
 
 final class PlaybackController: ObservableObject {
@@ -24,6 +17,15 @@ final class PlaybackController: ObservableObject {
     @Published var repeatMode: RepeatMode = .off
     @Published private(set) var shuffle = false
     @Published var errorMessage: String?
+    @Published var transition = TransitionSettings() {
+        didSet {
+            engine.setTransition(transition)
+            if let data = try? JSONEncoder().encode(transition) {
+                UserDefaults.standard.set(data, forKey: Self.transitionKey)
+            }
+            prepareUpcoming()
+        }
+    }
     @Published var volume: Double {
         didSet {
             engine.setVolume(volume)
@@ -42,6 +44,7 @@ final class PlaybackController: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private static let volumeKey = "musictape.volume.v1"
     private static let queueKey = "musictape.queue.v1"
+    private static let transitionKey = "musictape.transition.v1"
 
     init(library: LibraryStore) {
         self.library = library
@@ -54,6 +57,13 @@ final class PlaybackController: ObservableObject {
         engine.onFinish = { [weak self] in
             self?.handleTrackFinished()
         }
+        engine.onTransition = { [weak self] key in self?.adoptTransition(key: key) }
+        engine.onPreparationError = { [weak self] message in self?.errorMessage = message }
+        if let data = UserDefaults.standard.data(forKey: Self.transitionKey),
+           let saved = try? JSONDecoder().decode(TransitionSettings.self, from: data) {
+            transition = saved
+        }
+        engine.setTransition(transition)
         engine.setVolume(volume)
         engine.apply(eqStore.settings)
 
@@ -122,6 +132,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func toggleShuffle() {
+        engine.synchronizeTransitions()
         shuffle.toggle()
         Haptics.tick()
         guard current != nil, index + 1 < queue.count else { return }
@@ -133,18 +144,21 @@ final class PlaybackController: ObservableObject {
     }
 
     func playNext(_ track: Track) {
+        engine.synchronizeTransitions()
         guard current != nil, queue.indices.contains(index) else { play(track, in: [track]); return }
         queue.insert(track, at: index + 1)
         saveQueue()
     }
 
     func enqueue(_ track: Track) {
+        engine.synchronizeTransitions()
         guard current != nil, queue.indices.contains(index) else { play(track, in: [track]); return }
         queue.append(track)
         saveQueue()
     }
 
     func removeUpcoming(at offsets: IndexSet) {
+        engine.synchronizeTransitions()
         let start = index + 1
         guard start <= queue.count else { return }
         let upcoming = QueueOperations.removing(Array(queue[start...]), offsets: offsets)
@@ -153,6 +167,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func moveUpcoming(from offsets: IndexSet, to destination: Int) {
+        engine.synchronizeTransitions()
         let start = index + 1
         guard start <= queue.count else { return }
         let upcoming = QueueOperations.moving(Array(queue[start...]), offsets: offsets, destination: destination)
@@ -161,12 +176,14 @@ final class PlaybackController: ObservableObject {
     }
 
     func clearUpcoming() {
+        engine.synchronizeTransitions()
         guard index + 1 < queue.count else { return }
         queue.removeSubrange((index + 1)..<queue.count)
         saveQueue()
     }
 
     func cycleRepeat() {
+        engine.synchronizeTransitions()
         repeatMode.advance()
         Haptics.tick()
         saveQueue()
@@ -201,6 +218,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func next() {
+        engine.synchronizeTransitions()
         advance(auto: false)
     }
 
@@ -212,6 +230,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func previous() {
+        engine.synchronizeTransitions()
         if elapsed > 3 {
             seek(to: 0)
             return
@@ -229,6 +248,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        engine.synchronizeTransitions()
         guard seconds.isFinite, loadedTrackID == current?.id, current != nil else { return }
         engine.seek(to: seconds)
         updateNowPlaying()
@@ -341,22 +361,44 @@ final class PlaybackController: ObservableObject {
         else if repeatMode == .all && !queue.isEmpty { nextIndex = 0 }
         else { nextIndex = nil }
         let url = nextIndex.flatMap { library.resolveURL(for: queue[$0]) }
-        engine.prepareNext(url: url)
+        let key = nextIndex.map { transitionKey(at: $0) }
+        engine.prepareNext(url: url, key: key)
+    }
+
+    private func transitionKey(at position: Int) -> String {
+        "\(position):\(queue[position].id.uuidString)"
+    }
+
+    private func adoptTransition(key: String) {
+        guard let destination = queue.indices.first(where: { transitionKey(at: $0) == key }) else {
+            engine.stop()
+            loadedTrackID = nil
+            isPlaying = false
+            errorMessage = "Antrean berubah saat transisi. Pilih ulang lagu."
+            updateNowPlaying()
+            return
+        }
+        index = destination
+        current = queue[destination]
+        loadedTrackID = current?.id
+        analyzer.reset()
+        isPlaying = true
+        updateNowPlaying()
+        saveQueue()
     }
 
     private func restoreQueue() {
         guard let data = UserDefaults.standard.data(forKey: Self.queueKey),
               let snapshot = try? JSONDecoder().decode(QueueSnapshot.self, from: data),
               snapshot.trackIDs.indices.contains(snapshot.index) else { return }
-        let before = snapshot.trackIDs.prefix(snapshot.index).compactMap { library.track(id: $0) }
-        guard let selected = library.track(id: snapshot.trackIDs[snapshot.index]) else {
+        guard let restored = snapshot.restored(available: Set(library.tracks.map(\.id))) else {
             errorMessage = "Lagu terakhir tidak lagi ada di perpustakaan. Pilih lagu lain."
             return
         }
-        let after = snapshot.trackIDs.dropFirst(snapshot.index + 1).compactMap { library.track(id: $0) }
-        queue = before + [selected] + after
+        queue = restored.ids.compactMap { library.track(id: $0) }
         originalQueue = queue
-        index = before.count
+        index = restored.index
+        let selected = queue[index]
         repeatMode = snapshot.repeatMode
         // Do not overwrite the saved position with zero while loading. If the
         // file is temporarily unavailable, leave the snapshot intact for retry.
@@ -366,7 +408,7 @@ final class PlaybackController: ObservableObject {
             updateNowPlaying()
             saveQueue()
         }
-        if before.count + after.count + 1 < snapshot.trackIDs.count {
+        if queue.count < snapshot.trackIDs.count {
             errorMessage = "Sebagian lagu antrean tidak lagi ada di perpustakaan."
         }
     }

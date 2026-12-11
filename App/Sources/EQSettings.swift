@@ -73,7 +73,7 @@ struct EQSettings: Codable, Equatable {
     var gains: [Double] = Array(repeating: 0, count: 10)
     var preset: EQPreset = .flat
     var bassBoost: Double = 0        // 0…12 dB, low shelf at 80 Hz
-    var preamp: Double = 0           // -12…0 dB, fed to the limiter
+    var preamp: Double = 0           // -12…0 dB, before the EQ filters
     var reverbMix: Double = 0        // 0…100 %
     var reverbRoom: ReverbRoom = .mediumHall
     var delayMix: Double = 0         // 0…30 %
@@ -112,9 +112,29 @@ struct EQSettings: Codable, Equatable {
         self = EQSettings()
     }
 
-    /// -12 dB at full bass boost, so the low shelf never clips the chain.
-    var limiterPreGain: Double {
-        -(bassBoost * 0.55) + preamp
+}
+
+/// Testable gain plan. Compensation follows app × system volume, not a claim of
+/// calibrated SPL; headphone sensitivity and analog gain cannot be inferred.
+struct DSPProfile {
+    var gains: [Float]
+    var preamp: Float
+    var reverb: Float
+    var delay: Float
+
+    init(settings: EQSettings, volume: Double) {
+        let bypass = settings.bypassEffects
+        let loudness = bypass ? 0 : settings.loudness / 100 * (1 - min(1, max(0, volume)))
+        gains = (0..<10).map { index in
+            let boost = index <= 1 ? 3 * loudness : (index >= 8 ? 2 * loudness : 0)
+            let gain = settings.isEnabled && !bypass && settings.gains.indices.contains(index) ? settings.gains[index] : 0
+            return Float(min(12, max(-12, gain + boost)))
+        }
+        gains.append(settings.isEnabled && !bypass ? Float(min(12, max(0, settings.bassBoost))) : 0)
+        let headroom = max(0, gains.prefix(10).max() ?? 0) + gains[10]
+        preamp = bypass ? 0 : Float(min(0, max(-12, settings.preamp))) - headroom
+        reverb = bypass ? 0 : Float(min(100, max(0, settings.reverbMix)))
+        delay = bypass ? 0 : Float(min(30, max(0, settings.delayMix)))
     }
 }
 
@@ -134,16 +154,18 @@ final class EQStore: ObservableObject {
 
     private let key = "musictape.eq.v1"
     private let presetsKey = "musictape.eq.presets.v1"
+    private let defaults: UserDefaults
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: key),
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode(EQSettings.self, from: data),
            decoded.gains.count == EQSettings.frequencies.count {
             settings = decoded
         } else {
             settings = EQSettings()
         }
-        if let data = UserDefaults.standard.data(forKey: presetsKey),
+        if let data = defaults.data(forKey: presetsKey),
            let decoded = try? JSONDecoder().decode([SavedEQPreset].self, from: data) {
             savedPresets = decoded.filter { $0.settings.gains.count == EQSettings.frequencies.count }
         }
@@ -168,11 +190,11 @@ final class EQStore: ObservableObject {
 
     private func persistPresets() {
         guard let data = try? JSONEncoder().encode(savedPresets) else { return }
-        UserDefaults.standard.set(data, forKey: presetsKey)
+        defaults.set(data, forKey: presetsKey)
     }
 
     private func persist() {
         guard let data = try? JSONEncoder().encode(settings) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        defaults.set(data, forKey: key)
     }
 }

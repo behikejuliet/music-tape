@@ -110,7 +110,7 @@ final class AudioAnalyzer {
             freshBands[index] = normalised
         }
 
-        lock.lock()
+        guard lock.try() else { return }
         for index in 0..<Self.bandCount {
             // Fast attack, slow release — the classic meter curve.
             let target = freshBands[index]
