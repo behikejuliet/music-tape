@@ -63,14 +63,30 @@ enum AudioDeckRenderingTests {
         b.pause()
         a.seek(to: 0)
         a.play()
-        let result = try engine.renderOffline(512, to: buffer)
+        var result = try engine.renderOffline(512, to: buffer)
         precondition(result == .success && buffer.frameLength == 512)
         precondition(abs(buffer.floatChannelData![0][256] - 0.1) < 0.001)
+        b.seek(to: 0)
+        a.player.volume = 0.5
+        b.player.volume = 0.5
+        b.play()
+        result = try engine.renderOffline(512, to: buffer)
+        precondition(result == .success)
+        precondition(abs(buffer.floatChannelData![0][256] - 0.15) < 0.001, "Two-deck fade mixing mismatch")
         a.clear()
         b.clear()
         precondition(!a.ready && !a.isPlaying && a.duration == 0)
+        let mono = try makeFile(root, name: "mono44", level: 0.25, frames: 8_192, rate: 44_100, channels: 1)
+        a.load(try AudioDeck.Asset(url: mono))
+        a.play()
+        result = try engine.renderOffline(512, to: buffer)
+        precondition(result == .success)
+        result = try engine.renderOffline(512, to: buffer)
+        precondition(result == .success)
+        precondition(abs(buffer.floatChannelData![0][256]) > 0.05, "Mono/sample-rate conversion silent")
+        a.clear()
         do { _ = try AudioDeck.Asset(url: root.appendingPathComponent("missing.flac")); preconditionFailure("Missing file accepted") }
         catch { }
-        print("AudioDeck real offline PCM: scheduled boundary, seek, pause, clear and missing-file tests passed (native CAF; not iPhone runtime)")
+        print("AudioDeck real offline PCM: scheduled boundary, two-deck mixing, mono/rate conversion, seek, pause, clear and missing-file tests passed (native CAF; not iPhone runtime)")
     }
 }

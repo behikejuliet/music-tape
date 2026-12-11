@@ -59,6 +59,13 @@ final class PlaybackController: ObservableObject {
         }
         engine.onTransition = { [weak self] key in self?.adoptTransition(key: key) }
         engine.onPreparationError = { [weak self] message in self?.errorMessage = message }
+        engine.onPlaybackError = { [weak self] message in
+            guard let self else { return }
+            self.isPlaying = false
+            self.loadedTrackID = nil
+            self.errorMessage = message
+            self.updateNowPlaying()
+        }
         if let data = UserDefaults.standard.data(forKey: Self.transitionKey),
            let saved = try? JSONDecoder().decode(TransitionSettings.self, from: data) {
             transition = saved
@@ -517,6 +524,8 @@ final class PlaybackController: ObservableObject {
                 case .began:
                     self.engine.handleInterruptionBegan()
                     self.isPlaying = false
+                    self.updateNowPlaying()
+                    self.saveQueue()
                 case .ended:
                     try? AVAudioSession.sharedInstance().setActive(true)
                     self.updateNowPlaying()

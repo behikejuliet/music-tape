@@ -51,6 +51,7 @@ final class AudioDeck {
     private(set) var finished = false
     var onFinish: (() -> Void)?
     var onReady: (() -> Void)?
+    var onFailure: ((String) -> Void)?
 
     var duration: Double { asset?.duration ?? 0 }
     var sampleRate: Double { asset?.format.sampleRate ?? 48_000 }
@@ -123,7 +124,13 @@ final class AudioDeck {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == token else { return }
                     self.reading = false
-                    if !ok { self.ended = true; self.finishIfDrained(); return }
+                    if !ok {
+                        self.ended = true
+                        self.finished = true
+                        self.wantsPlay = false
+                        self.onFailure?("Posisi OGG tidak dapat dibaca. Impor ulang file.")
+                        return
+                    }
                     self.fillVorbis()
                 }
             }
@@ -141,6 +148,12 @@ final class AudioDeck {
                 self.reading = false
                 guard let buffer, buffer.frameLength > 0 else {
                     self.ended = true
+                    if !self.ready && self.pending == 0 {
+                        self.finished = true
+                        self.wantsPlay = false
+                        self.onFailure?("Audio OGG tidak dapat didekode. Impor ulang file.")
+                        return
+                    }
                     if self.pending > 0 { self.markReady() }
                     self.finishIfDrained()
                     return

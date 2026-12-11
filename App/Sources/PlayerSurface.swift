@@ -545,7 +545,7 @@ struct PlayerSurface: View {
         }
         .fullScreenCover(isPresented: $showLyrics) {
             if let track = player.current {
-                LyricsView(track: track).environmentObject(player)
+                LyricsView(track: track).environmentObject(player).id(track.id)
             }
         }
     }

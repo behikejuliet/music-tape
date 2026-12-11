@@ -7,6 +7,13 @@ shader Metal yang bereaksi ke bass.
 
 Target: iOS 17+, iPhone, portrait. Build menghasilkan **unsigned IPA** siap sideload.
 
+## v1.2.0
+
+Lirik offline, antrean editable/persisten, gapless/crossfade, preset sendiri,
+meter headroom, loudness, dan bypass. Tombol lirik langsung di Now Playing;
+mode transisi ada di panel EQ/DSP. Rincian: [release notes](RELEASE_NOTES_v1.2.0.md).
+Tes otomatis dan checklist iPhone: [TESTING.md](TESTING.md).
+
 ---
 
 ## Build
@@ -43,7 +50,8 @@ integritas zip, `Info.plist`, Mach-O `arm64`, dan menolak build setting `$(...)`
 yang belum terekspansi.
 
 CI: `.github/workflows/ios.yml` (repo ini) atau `.github/workflows/music-tape.yml`
-(jika dijalankan dari root workspace) — `macos-15`, artefak IPA diunggah.
+(jika dijalankan dari root workspace). Workflow repo memakai `macos-15-intel`,
+menjalankan tujuh suite Swift, lalu build/verify IPA. Publikasi hanya setelah sukses di main.
 
 Install: AirDrop / AltStore / Sideloadly / TrollStore. Bundle id
 `dev.zakif.musictape`, unsigned, tanpa entitlement khusus.
@@ -118,7 +126,7 @@ state musik; `ArtworkStore` hanya cache disk/memori.
 | MP3 / AAC | AVFoundation | tidak |
 | OGG Vorbis | stb_vorbis (vendored) | tidak |
 
-Ogg di-decode bertahap (8192 frame/buffer, 3 buffer in-flight) supaya seek dan
+Ogg di-decode bertahap (16384 frame/buffer, maksimal 4 buffer per deck) supaya seek dan
 memori tetap wajar. File `.opus` tidak didukung stb_vorbis dan muncul sebagai
 "format tidak didukung" — bukan crash.
 
@@ -129,15 +137,17 @@ memori tetap wajar. File `.opus` tidak didukung stb_vorbis dan muncul sebagai
 Graph:
 
 ```
-player ─(format file)─> preMixer ─(48 kHz stereo)─> EQ 11 band ─> reverb
+dua player ─(format file)─> dua mixer konversi ─> preMixer stereo ─> EQ 11 band ─> reverb
    ─> delay ─> peak limiter ─> mainMixer ─> output
 ```
 
 `preMixer` mengonversi format apa pun (mono, 96 kHz, float Vorbis) ke satu format
 proses, jadi tidak ada unit efek yang menerima sample rate yang tidak didukung.
 Sepuluh band parametrik (32 Hz … 16 kHz, ±12 dB) plus satu low shelf 80 Hz untuk
-bass boost. Limiter AUPeakLimiter memegang pre-gain otomatis (`-bass × 0.55 +
-preamp`) sehingga boost tidak clipping.
+bass boost. Headroom otomatis mengurangi gain sebelum filter berdasarkan boost
+tertinggi ditambah shelf; preamp pengguna diterapkan di titik yang sama.
+AUPeakLimiter tetap menjadi pengaman output. Ini bukan jaminan true-peak bebas klip.
+Loudness mengikuti volume aplikasi × sistem, bukan kalibrasi SPL.
 
 - `AVAudioSession`: `.playback`, mode `.default`, opsi AirPlay + Bluetooth A2DP,
   aktif saat controller dibuat. `UIBackgroundModes = audio`.
@@ -145,7 +155,7 @@ preamp`) sehingga boost tidak clipping.
 - `MPRemoteCommandCenter`: play, pause, toggle, next, previous, seek; headset dan
   Bluetooth ikut lewat command center yang sama.
 - Interupsi telepon dan route change ditangani (pause saat interupsi, resume
-  posisi yang sama setelah route change).
+  pengguna melanjutkan sendiri setelah interupsi/cabut headset).
 
 ---
 

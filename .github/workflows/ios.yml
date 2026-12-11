@@ -99,28 +99,23 @@ jobs:
           path: dist/*.log
           if-no-files-found: ignore
 
-      # Only a successful main-branch build may replace the public release.
-      #   .../releases/download/latest-build/MusicTape-unsigned.ipa
-      #   .../releases/download/latest-build/xcodebuild.log
+      # Publish a versioned release only after tests/build/verification succeed.
+      # The previous v1.1 latest-build release is deliberately left intact.
       - name: publish
         if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p dist
-          [ -f dist/xcodebuild.log ] || printf 'xcodebuild was never reached\n' > dist/xcodebuild.log
-
-          gh release delete latest-build --yes --cleanup-tag || true
-
-          if [ -f dist/MusicTape-unsigned.ipa ]; then
-            gh release create latest-build \
-              dist/MusicTape-unsigned.ipa dist/xcodebuild.log \
-              --title "MusicTape unsigned IPA" \
-              --notes "Release build, unsigned, bundle id dev.zakif.musictape." \
-              --prerelease
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_PATH/Info.plist")
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/MusicTape-unsigned.ipa dist/xcodebuild.log dist/tests.log dist/SHA256SUMS.txt --clobber
           else
-            gh release create latest-build dist/xcodebuild.log \
-              --title "MusicTape build failed (log attached)" \
-              --notes "No IPA was produced. Download xcodebuild.log." \
+            gh release create "$TAG" \
+              dist/MusicTape-unsigned.ipa dist/xcodebuild.log dist/tests.log dist/SHA256SUMS.txt \
+              --target "$GITHUB_SHA" \
+              --title "Music Tape $VERSION · unsigned IPA" \
+              --notes-file RELEASE_NOTES_v1.2.0.md \
               --prerelease
           fi
+          echo "::notice::Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"

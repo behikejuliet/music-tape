@@ -20,6 +20,9 @@ enum LyricsParserTests {
         precondition(plain.activeIndex(at: 5) == nil)
         let invalid = LyricsParser.parse("[00:99.00]Invalid\n[ar:Artist]", isLRC: true)
         precondition(invalid.lines.isEmpty)
+        let bom = LyricsParser.parse("\u{FEFF}[00:00.00]Start\n[offset:-250]", isLRC: true)
+        precondition(bom.lines.count == 1 && bom.activeIndex(at: 0) == 0 && bom.offset == -0.25)
+        precondition(bom.activeIndex(at: .nan) == nil)
         print("LyricsParser tests passed")
     }
 }

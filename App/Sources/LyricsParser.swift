@@ -25,6 +25,7 @@ struct ParsedLyrics: Equatable {
 
 enum LyricsParser {
     static func parse(_ contents: String, isLRC: Bool) -> ParsedLyrics {
+        let contents = contents.replacingOccurrences(of: "\u{FEFF}", with: "")
         guard isLRC else {
             let lines = contents.components(separatedBy: .newlines)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

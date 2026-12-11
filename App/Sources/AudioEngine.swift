@@ -59,12 +59,14 @@ final class AudioEngineService {
     private var appVolume: Double = 0.85
     private var dspTimer: Timer?
     private var appliedRoom: ReverbRoom = .mediumHall
+    private var volumeObservation: NSKeyValueObservation?
     private var transitionSettings = TransitionSettings()
 
     var onFinish: (() -> Void)?
     var onSpectrum: ((AVAudioPCMBuffer) -> Void)?
     var onTransition: ((String) -> Void)?
     var onPreparationError: ((String) -> Void)?
+    var onPlaybackError: ((String) -> Void)?
 
     var isPlaying: Bool { playing }
 
@@ -80,12 +82,24 @@ final class AudioEngineService {
         for index in decks.indices {
             decks[index].onFinish = { [weak self] in self?.deckFinished(index) }
             decks[index].onReady = { [weak self] in self?.serviceTransitions() }
+            decks[index].onFailure = { [weak self] message in
+                guard let self else { return }
+                if index == self.active {
+                    self.pause()
+                    self.onPlaybackError?(message)
+                } else {
+                    self.onPreparationError?(message)
+                }
+            }
         }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in self?.serviceTransitions() }
         timer.resume()
         transitionTimer = timer
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in self?.smoothDSP() }
+        }
     }
 
     // MARK: Graph
@@ -145,6 +159,7 @@ final class AudioEngineService {
         delay.feedback = 12
         delay.lowPassCutoff = 8_000
         delay.wetDryMix = 0
+        applyLimiterPreGain(0)
     }
 
     func installTapIfNeeded() {
@@ -425,6 +440,7 @@ final class AudioEngineService {
 
     func handleRouteChange() {
         guard loaded else { return }
+        serviceTransitions()
         let wasPlaying = playing
         let position = currentTime
         pause()
@@ -434,12 +450,13 @@ final class AudioEngineService {
             seek(to: position)
             if wasPlaying { try play() }
         } catch {
-            return
+            onPreparationError?("Rute audio gagal dipulihkan: \(error.localizedDescription)")
         }
     }
 
     deinit {
         transitionTimer?.cancel()
         dspTimer?.invalidate()
+        volumeObservation?.invalidate()
     }
 }
