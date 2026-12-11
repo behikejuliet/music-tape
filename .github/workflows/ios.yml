@@ -49,6 +49,11 @@ jobs:
           swiftc App/Sources/EQSettings.swift Tests/EQSettingsTests.swift -o "$RUNNER_TEMP/eq-tests"
           "$RUNNER_TEMP/eq-tests"
 
+      - name: test audio level meter
+        run: |
+          swiftc App/Sources/AudioLevelMeter.swift Tests/AudioLevelMeterTests.swift -o "$RUNNER_TEMP/meter-tests"
+          "$RUNNER_TEMP/meter-tests"
+
       - name: icon
         run: |
           [ -f App/Assets.xcassets/AppIcon.appiconset/AppIcon.png ] || python3 scripts/make_icon.py

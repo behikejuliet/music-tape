@@ -21,6 +21,7 @@ struct DSPSheet: View {
 
                 presets
                 bands
+                headroom
                 effects
                 footer
             }
@@ -230,6 +231,38 @@ struct DSPSheet: View {
         .padding(16)
         .glassCard(radius: 18, opacity: 0.04)
         .padding(.horizontal, AM.gutter)
+    }
+
+    private var headroom: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let levels = player.engine.readLevels()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Headroom · sample peak").font(.headline)
+                    Spacer()
+                    Button("Reset klip") { player.engine.resetClipping() }
+                        .font(.caption)
+                }
+                levelRow("Sebelum DSP", reading: levels.pre)
+                levelRow("Sesudah DSP", reading: levels.post)
+                Text("Sesudah DSP diukur setelah limiter dan volume aplikasi. Klip menunjukkan sampel mencapai 0 dBFS, bukan true peak.")
+                    .font(Typo.caption).foregroundStyle(AM.tertiary)
+            }
+            .padding(16)
+            .glassCard(radius: 18, opacity: 0.04)
+            .padding(.horizontal, AM.gutter)
+        }
+    }
+
+    private func levelRow(_ title: String, reading: AudioLevelMeter.Reading) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(String(format: "%.1f dBFS", reading.decibels)).monospacedDigit()
+            if reading.clipped { Text("KLIP").foregroundStyle(AM.red) }
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
     }
 
     private var footer: some View {

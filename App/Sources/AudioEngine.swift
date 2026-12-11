@@ -36,6 +36,8 @@ final class AudioEngineService {
     private let delay = AVAudioUnitDelay()
     private let limiter: AVAudioUnitEffect
     private var tapInstalled = false
+    private let preMeter = AudioLevelMeter()
+    private let postMeter = AudioLevelMeter()
 
     private(set) var processingFormat: AVAudioFormat
     private(set) var duration: Double = 0
@@ -129,10 +131,25 @@ final class AudioEngineService {
         let mixer = engine.mainMixerNode
         let format = mixer.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return }
+        let preFormat = preMixer.outputFormat(forBus: 0)
+        guard preFormat.sampleRate > 0, preFormat.channelCount > 0 else { return }
+        preMixer.installTap(onBus: 0, bufferSize: 1_024, format: preFormat) { [weak self] buffer, _ in
+            self?.preMeter.process(buffer)
+        }
         mixer.installTap(onBus: 0, bufferSize: 1_024, format: format) { [weak self] buffer, _ in
+            self?.postMeter.process(buffer)
             self?.onSpectrum?(buffer)
         }
         tapInstalled = true
+    }
+
+    func readLevels() -> (pre: AudioLevelMeter.Reading, post: AudioLevelMeter.Reading) {
+        (preMeter.read(), postMeter.read())
+    }
+
+    func resetClipping() {
+        preMeter.resetClip()
+        postMeter.resetClip()
     }
 
     // MARK: Session
