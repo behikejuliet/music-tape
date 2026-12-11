@@ -44,6 +44,11 @@ jobs:
           swiftc App/Sources/LyricsParser.swift Tests/LyricsParserTests.swift -o "$RUNNER_TEMP/lyrics-tests"
           "$RUNNER_TEMP/lyrics-tests"
 
+      - name: test EQ settings compatibility
+        run: |
+          swiftc App/Sources/EQSettings.swift Tests/EQSettingsTests.swift -o "$RUNNER_TEMP/eq-tests"
+          "$RUNNER_TEMP/eq-tests"
+
       - name: icon
         run: |
           [ -f App/Assets.xcassets/AppIcon.appiconset/AppIcon.png ] || python3 scripts/make_icon.py

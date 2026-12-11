@@ -249,6 +249,7 @@ final class PlaybackController: ObservableObject {
             if !engine.isPlaying { try? engine.play() }
             isPlaying = true
             updateNowPlaying()
+            saveQueue()
             return
         }
         if index + 1 < queue.count {
@@ -262,6 +263,7 @@ final class PlaybackController: ObservableObject {
             engine.pause()
             engine.seek(to: 0)
             updateNowPlaying()
+            saveQueue()
         }
     }
 
@@ -269,7 +271,7 @@ final class PlaybackController: ObservableObject {
         advance(auto: true)
     }
 
-    private func loadCurrent(autoplay: Bool) {
+    private func loadCurrent(autoplay: Bool, persist: Bool = true) {
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
         current = track
@@ -280,7 +282,8 @@ final class PlaybackController: ObservableObject {
             engine.pause()
             errorMessage = "File “\(track.fileName)” tidak bisa dijangkau. Impor ulang foldernya."
             isPlaying = false
-            saveQueue()
+            updateNowPlaying()
+            if persist { saveQueue() }
             return
         }
 
@@ -296,13 +299,13 @@ final class PlaybackController: ObservableObject {
             }
             startTicker()
             updateNowPlaying()
-            saveQueue()
+            if persist { saveQueue() }
         } catch {
             loadedTrackID = nil
             errorMessage = error.localizedDescription
             isPlaying = false
             updateNowPlaying()
-            saveQueue()
+            if persist { saveQueue() }
         }
     }
 
@@ -337,7 +340,9 @@ final class PlaybackController: ObservableObject {
         originalQueue = queue
         index = before.count
         repeatMode = snapshot.repeatMode
-        loadCurrent(autoplay: false)
+        // Do not overwrite the saved position with zero while loading. If the
+        // file is temporarily unavailable, leave the snapshot intact for retry.
+        loadCurrent(autoplay: false, persist: false)
         if loadedTrackID == selected.id {
             engine.seek(to: snapshot.position.isFinite ? snapshot.position : 0)
             updateNowPlaying()

@@ -311,21 +311,25 @@ final class AudioEngineService {
     // MARK: DSP
 
     func apply(_ settings: EQSettings) {
+        let bypass = settings.bypassEffects
+        let loudness = bypass ? 0 : Float(settings.loudness / 100)
         for index in 0..<10 {
             let band = eq.bands[index]
-            band.bypass = !settings.isEnabled
-            band.gain = Float(max(-12, min(12, settings.gains[index])))
+            let compensation: Float = index == 0 ? 3 * loudness : (index == 9 ? 2 * loudness : 0)
+            let gain = settings.isEnabled && !bypass ? Float(max(-12, min(12, settings.gains[index]))) : 0
+            band.bypass = bypass || (!settings.isEnabled && compensation == 0)
+            band.gain = max(-12, min(12, gain + compensation))
         }
         let shelf = eq.bands[10]
-        shelf.bypass = !settings.isEnabled
+        shelf.bypass = bypass || !settings.isEnabled
         shelf.gain = Float(max(0, min(12, settings.bassBoost)))
 
         reverb.loadFactoryPreset(Self.preset(for: settings.reverbRoom))
-        reverb.wetDryMix = Float(max(0, min(100, settings.reverbMix)))
-        delay.wetDryMix = Float(max(0, min(30, settings.delayMix)))
+        reverb.wetDryMix = bypass ? 0 : Float(max(0, min(100, settings.reverbMix)))
+        delay.wetDryMix = bypass ? 0 : Float(max(0, min(30, settings.delayMix)))
         delay.feedback = Float(8 + settings.delayMix)
 
-        applyLimiterPreGain(Float(settings.limiterPreGain))
+        applyLimiterPreGain(bypass ? 0 : Float(settings.limiterPreGain) - 3 * loudness)
         eq.globalGain = 0
     }
 

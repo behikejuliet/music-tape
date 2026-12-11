@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 // MARK: - Reverb rooms
 
@@ -76,6 +77,19 @@ struct EQSettings: Codable, Equatable {
     var reverbMix: Double = 0        // 0…100 %
     var reverbRoom: ReverbRoom = .mediumHall
     var delayMix: Double = 0         // 0…30 %
+    // Optional storage keeps older v1.1 settings and saved presets decodable.
+    private var storedLoudness: Double? = nil
+    private var storedBypass: Bool? = nil
+
+    var loudness: Double {
+        get { min(100, max(0, storedLoudness ?? 0)) }
+        set { storedLoudness = min(100, max(0, newValue)) }
+    }
+
+    var bypassEffects: Bool {
+        get { storedBypass ?? false }
+        set { storedBypass = newValue }
+    }
 
     static let frequencies: [Double] = [32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000]
 
@@ -123,7 +137,8 @@ final class EQStore: ObservableObject {
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder().decode(EQSettings.self, from: data) {
+           let decoded = try? JSONDecoder().decode(EQSettings.self, from: data),
+           decoded.gains.count == EQSettings.frequencies.count {
             settings = decoded
         } else {
             settings = EQSettings()

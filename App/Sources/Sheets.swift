@@ -149,6 +149,22 @@ struct DSPSheet: View {
 
     private var effects: some View {
         VStack(alignment: .leading, spacing: 18) {
+            Toggle("Bypass efek", isOn: $eq.settings.bypassEffects)
+                .tint(AM.red)
+                .accessibilityHint("Menonaktifkan EQ, bass, loudness, reverb, delay, dan preamp. Limiter keselamatan tetap aktif.")
+            Text("Bypass melewati EQ, bass, loudness, reverb, delay dan preamp; limiter keselamatan tetap aktif.")
+                .font(Typo.caption)
+                .foregroundStyle(AM.tertiary)
+
+            EffectSlider(
+                title: "Loudness",
+                subtitle: "Kompensasi bass dan treble untuk volume rendah",
+                value: $eq.settings.loudness,
+                range: 0...100,
+                unit: "%",
+                tint: AM.red
+            )
+
             EffectSlider(
                 title: "Bass Boost",
                 subtitle: "Low shelf 80 Hz · limiter otomatis",
