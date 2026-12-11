@@ -70,6 +70,9 @@ struct LyricsView: View {
                                 }
                             }.padding(.vertical, 30)
                         }
+                        .onAppear {
+                            if let active { proxy.scrollTo(active, anchor: .center) }
+                        }
                         .onChange(of: active) { _, value in
                             guard let value else { return }
                             if reduceMotion { proxy.scrollTo(value, anchor: .center) }

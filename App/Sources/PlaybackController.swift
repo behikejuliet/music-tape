@@ -212,7 +212,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func previous() {
-        if engine.currentTime > 3 {
+        if elapsed > 3 {
             seek(to: 0)
             return
         }
@@ -229,7 +229,7 @@ final class PlaybackController: ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        guard loadedTrackID == current?.id, current != nil else { return }
+        guard seconds.isFinite, loadedTrackID == current?.id, current != nil else { return }
         engine.seek(to: seconds)
         updateNowPlaying()
         saveQueue()
@@ -244,8 +244,13 @@ final class PlaybackController: ObservableObject {
         guard !queue.isEmpty else { return }
         if auto, repeatMode == .one {
             engine.seek(to: 0)
-            if !engine.isPlaying { try? engine.play() }
-            isPlaying = true
+            do {
+                if !engine.isPlaying { try engine.play() }
+                isPlaying = true
+            } catch {
+                isPlaying = false
+                errorMessage = error.localizedDescription
+            }
             updateNowPlaying()
             saveQueue()
             return
@@ -316,12 +321,27 @@ final class PlaybackController: ObservableObject {
 
     private func saveQueue() {
         guard current != nil, queue.indices.contains(index) else { return }
+        prepareUpcoming()
         let snapshot = QueueSnapshot(trackIDs: queue.map(\.id), index: index,
                                      position: loadedTrackID == current?.id ? engine.currentTime : 0,
                                      repeatMode: repeatMode)
         if let data = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(data, forKey: Self.queueKey)
         }
+    }
+
+    private func prepareUpcoming() {
+        guard current != nil, loadedTrackID == current?.id else {
+            engine.prepareNext(url: nil)
+            return
+        }
+        let nextIndex: Int?
+        if repeatMode == .one { nextIndex = index }
+        else if index + 1 < queue.count { nextIndex = index + 1 }
+        else if repeatMode == .all && !queue.isEmpty { nextIndex = 0 }
+        else { nextIndex = nil }
+        let url = nextIndex.flatMap { library.resolveURL(for: queue[$0]) }
+        engine.prepareNext(url: url)
     }
 
     private func restoreQueue() {

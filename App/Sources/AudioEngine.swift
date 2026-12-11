@@ -44,6 +44,10 @@ final class AudioEngineService {
     private(set) var sampleRate: Double = 44_100
 
     private var file: AVAudioFile?
+    private let preloadQueue = DispatchQueue(label: "dev.zakif.musictape.preload", qos: .userInitiated)
+    private var preloadGeneration = 0
+    private var preloadTarget: URL?
+    private var preloaded: (url: URL, file: AVAudioFile)?
     private var vorbis: VorbisDecoder?
     private var oggQueue = DispatchQueue(label: "dev.zakif.musictape.ogg", qos: .userInitiated)
     private var oggTimer: DispatchSourceTimer?
@@ -165,7 +169,30 @@ final class AudioEngineService {
 
     // MARK: Loading
 
+    /// Open the next native file off the main thread. This reduces loading work
+    /// at the boundary but does not itself provide gapless playback.
+    func prepareNext(url: URL?) {
+        guard preloadTarget != url else { return }
+        preloadGeneration += 1
+        let token = preloadGeneration
+        preloadTarget = url
+        preloaded = nil
+        guard let url else { return }
+        preloadQueue.async { [weak self] in
+            let handle = try? AVAudioFile(forReading: url)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.preloadGeneration == token,
+                      self.preloadTarget == url, let handle else { return }
+                self.preloaded = (url, handle)
+            }
+        }
+    }
+
     func load(url: URL) throws {
+        let prepared = preloaded?.url == url ? preloaded?.file : nil
+        preloadGeneration += 1
+        preloadTarget = nil
+        preloaded = nil
         stop()
         generation += 1
         loaded = false
@@ -176,7 +203,7 @@ final class AudioEngineService {
         oggPending = 0
         oggFinished = false
 
-        if FileManager.default.fileExists(atPath: url.path), let handle = try? AVAudioFile(forReading: url) {
+        if FileManager.default.fileExists(atPath: url.path), let handle = prepared ?? (try? AVAudioFile(forReading: url)) {
             file = handle
             let format = handle.processingFormat
             sampleRate = format.sampleRate
