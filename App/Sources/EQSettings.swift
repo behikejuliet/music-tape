@@ -106,12 +106,20 @@ struct EQSettings: Codable, Equatable {
 
 // MARK: - Store
 
+struct SavedEQPreset: Codable, Identifiable {
+    var id: UUID
+    var name: String
+    var settings: EQSettings
+}
+
 final class EQStore: ObservableObject {
     @Published var settings: EQSettings {
         didSet { persist() }
     }
+    @Published private(set) var savedPresets: [SavedEQPreset] = []
 
     private let key = "musictape.eq.v1"
+    private let presetsKey = "musictape.eq.presets.v1"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
@@ -120,6 +128,32 @@ final class EQStore: ObservableObject {
         } else {
             settings = EQSettings()
         }
+        if let data = UserDefaults.standard.data(forKey: presetsKey),
+           let decoded = try? JSONDecoder().decode([SavedEQPreset].self, from: data) {
+            savedPresets = decoded.filter { $0.settings.gains.count == EQSettings.frequencies.count }
+        }
+    }
+
+    func savePreset(name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        savedPresets.append(SavedEQPreset(id: UUID(), name: name, settings: settings))
+        persistPresets()
+    }
+
+    func duplicatePreset(_ preset: SavedEQPreset) {
+        savedPresets.append(SavedEQPreset(id: UUID(), name: preset.name + " salinan", settings: preset.settings))
+        persistPresets()
+    }
+
+    func deletePreset(_ preset: SavedEQPreset) {
+        savedPresets.removeAll { $0.id == preset.id }
+        persistPresets()
+    }
+
+    private func persistPresets() {
+        guard let data = try? JSONEncoder().encode(savedPresets) else { return }
+        UserDefaults.standard.set(data, forKey: presetsKey)
     }
 
     private func persist() {

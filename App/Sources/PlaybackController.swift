@@ -2,6 +2,14 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 import Combine
+import SwiftUI
+
+private struct QueueSnapshot: Codable {
+    var trackIDs: [UUID]
+    var index: Int
+    var position: Double
+    var repeatMode: RepeatMode
+}
 
 // MARK: - PlaybackController
 
@@ -29,9 +37,11 @@ final class PlaybackController: ObservableObject {
 
     private let library: LibraryStore
     private var originalQueue: [Track] = []
+    private var loadedTrackID: UUID?
     private var ticker: Timer?
     private var cancellables: Set<AnyCancellable> = []
     private static let volumeKey = "musictape.volume.v1"
+    private static let queueKey = "musictape.queue.v1"
 
     init(library: LibraryStore) {
         self.library = library
@@ -57,6 +67,7 @@ final class PlaybackController: ObservableObject {
         configureSession()
         configureRemoteCommands()
         observeSystemEvents()
+        restoreQueue()
     }
 
     deinit {
@@ -66,8 +77,11 @@ final class PlaybackController: ObservableObject {
     // MARK: Queue
 
     var hasQueue: Bool { !queue.isEmpty }
-    var duration: Double { engine.duration > 0 ? engine.duration : (current?.duration ?? 0) }
-    var elapsed: Double { engine.currentTime }
+    var duration: Double {
+        guard current != nil, loadedTrackID == current?.id else { return current?.duration ?? 0 }
+        return engine.duration > 0 ? engine.duration : (current?.duration ?? 0)
+    }
+    var elapsed: Double { current != nil && loadedTrackID == current?.id ? engine.currentTime : 0 }
     var hasNext: Bool { repeatMode == .all || index + 1 < queue.count }
     var hasPrevious: Bool { index > 0 }
 
@@ -78,7 +92,9 @@ final class PlaybackController: ObservableObject {
         let list = context.isEmpty ? [track] : context
         originalQueue = list
         if shuffle {
-            queue = [track] + list.filter { $0.id != track.id }.shuffled()
+            var rest = list
+            if let chosen = rest.firstIndex(where: { $0.id == track.id }) { rest.remove(at: chosen) }
+            queue = [track] + rest.shuffled()
             index = 0
         } else {
             queue = list
@@ -108,18 +124,54 @@ final class PlaybackController: ObservableObject {
     func toggleShuffle() {
         shuffle.toggle()
         Haptics.tick()
-        guard let current else { return }
+        guard current != nil, index + 1 < queue.count else { return }
         if shuffle {
-            queue = [current] + originalQueue.filter { $0.id != current.id }.shuffled()
-        } else {
-            queue = originalQueue
+            let start = index + 1
+            queue.replaceSubrange(start..<queue.count, with: queue[start...].shuffled())
         }
-        index = queue.firstIndex(where: { $0.id == current.id }) ?? 0
+        saveQueue()
+    }
+
+    func playNext(_ track: Track) {
+        guard current != nil, queue.indices.contains(index) else { play(track, in: [track]); return }
+        queue.insert(track, at: index + 1)
+        saveQueue()
+    }
+
+    func enqueue(_ track: Track) {
+        guard current != nil, queue.indices.contains(index) else { play(track, in: [track]); return }
+        queue.append(track)
+        saveQueue()
+    }
+
+    func removeUpcoming(at offsets: IndexSet) {
+        let start = index + 1
+        for offset in offsets.sorted(by: >) where start + offset < queue.count && offset >= 0 {
+            queue.remove(at: start + offset)
+        }
+        saveQueue()
+    }
+
+    func moveUpcoming(from offsets: IndexSet, to destination: Int) {
+        let start = index + 1
+        guard start <= queue.count else { return }
+        var upcoming = Array(queue[start...])
+        guard offsets.allSatisfy({ upcoming.indices.contains($0) }), destination >= 0, destination <= upcoming.count else { return }
+        upcoming.move(fromOffsets: offsets, toOffset: destination)
+        queue.replaceSubrange(start..<queue.count, with: upcoming)
+        saveQueue()
+    }
+
+    func clearUpcoming() {
+        guard index + 1 < queue.count else { return }
+        queue.removeSubrange((index + 1)..<queue.count)
+        saveQueue()
     }
 
     func cycleRepeat() {
         repeatMode.advance()
         Haptics.tick()
+        saveQueue()
     }
 
     // MARK: Transport
@@ -127,6 +179,10 @@ final class PlaybackController: ObservableObject {
     func togglePlayPause() {
         if current == nil {
             if !queue.isEmpty { loadCurrent(autoplay: true) }
+            return
+        }
+        if loadedTrackID != current?.id {
+            loadCurrent(autoplay: true)
             return
         }
         if isPlaying {
@@ -143,6 +199,7 @@ final class PlaybackController: ObservableObject {
             }
         }
         updateNowPlaying()
+        saveQueue()
     }
 
     func next() {
@@ -174,8 +231,10 @@ final class PlaybackController: ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        guard loadedTrackID == current?.id, current != nil else { return }
         engine.seek(to: seconds)
         updateNowPlaying()
+        saveQueue()
     }
 
     func seek(toProgress fraction: Double) {
@@ -214,26 +273,36 @@ final class PlaybackController: ObservableObject {
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
         current = track
+        loadedTrackID = nil
         analyzer.reset()
 
         guard let url = library.resolveURL(for: track) else {
+            engine.pause()
             errorMessage = "File “\(track.fileName)” tidak bisa dijangkau. Impor ulang foldernya."
             isPlaying = false
+            saveQueue()
             return
         }
 
         do {
             try engine.load(url: url)
+            loadedTrackID = track.id
             engine.apply(eqStore.settings)
             if autoplay {
                 try engine.play()
                 isPlaying = true
+            } else {
+                isPlaying = false
             }
             startTicker()
             updateNowPlaying()
+            saveQueue()
         } catch {
+            loadedTrackID = nil
             errorMessage = error.localizedDescription
             isPlaying = false
+            updateNowPlaying()
+            saveQueue()
         }
     }
 
@@ -241,6 +310,42 @@ final class PlaybackController: ObservableObject {
         engine.pause()
         isPlaying = false
         updateNowPlaying()
+        saveQueue()
+    }
+
+    private func saveQueue() {
+        guard current != nil, queue.indices.contains(index) else { return }
+        let snapshot = QueueSnapshot(trackIDs: queue.map(\.id), index: index,
+                                     position: loadedTrackID == current?.id ? engine.currentTime : 0,
+                                     repeatMode: repeatMode)
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: Self.queueKey)
+        }
+    }
+
+    private func restoreQueue() {
+        guard let data = UserDefaults.standard.data(forKey: Self.queueKey),
+              let snapshot = try? JSONDecoder().decode(QueueSnapshot.self, from: data),
+              snapshot.trackIDs.indices.contains(snapshot.index) else { return }
+        let before = snapshot.trackIDs.prefix(snapshot.index).compactMap { library.track(id: $0) }
+        guard let selected = library.track(id: snapshot.trackIDs[snapshot.index]) else {
+            errorMessage = "Lagu terakhir tidak lagi ada di perpustakaan. Pilih lagu lain."
+            return
+        }
+        let after = snapshot.trackIDs.dropFirst(snapshot.index + 1).compactMap { library.track(id: $0) }
+        queue = before + [selected] + after
+        originalQueue = queue
+        index = before.count
+        repeatMode = snapshot.repeatMode
+        loadCurrent(autoplay: false)
+        if loadedTrackID == selected.id {
+            engine.seek(to: snapshot.position.isFinite ? snapshot.position : 0)
+            updateNowPlaying()
+            saveQueue()
+        }
+        if before.count + after.count + 1 < snapshot.trackIDs.count {
+            errorMessage = "Sebagian lagu antrean tidak lagi ada di perpustakaan."
+        }
     }
 
     // MARK: Clock
@@ -251,6 +356,7 @@ final class PlaybackController: ObservableObject {
             Task { @MainActor in
                 guard let self, self.isPlaying else { return }
                 self.updateNowPlaying()
+                self.saveQueue()
             }
         }
     }
@@ -277,7 +383,7 @@ final class PlaybackController: ObservableObject {
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: engine.currentTime,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyIsLiveStream: false

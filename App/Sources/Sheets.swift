@@ -6,6 +6,8 @@ struct DSPSheet: View {
     @ObservedObject var eq: EQStore
     @EnvironmentObject private var player: PlaybackController
     @Environment(\.dismiss) private var dismiss
+    @State private var namingPreset = false
+    @State private var presetName = ""
 
     var body: some View {
         ScrollView {
@@ -27,6 +29,13 @@ struct DSPSheet: View {
         }
         .scrollIndicators(.hidden)
         .background(AM.bg.opacity(0.35))
+        .alert("Simpan Preset", isPresented: $namingPreset) {
+            TextField("Nama preset", text: $presetName)
+            Button("Batal", role: .cancel) { presetName = "" }
+            Button("Simpan") { eq.savePreset(name: presetName); presetName = "" }
+        } message: {
+            Text("Preset menyimpan pengaturan equalizer dan efek saat ini.")
+        }
     }
 
     private var header: some View {
@@ -81,6 +90,24 @@ struct DSPSheet: View {
                             )
                     }
                     .buttonStyle(.cardPress)
+                }
+                ForEach(eq.savedPresets) { preset in
+                    Button(preset.name) { eq.settings = preset.settings }
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                        .contextMenu {
+                            Button("Duplikasi") { eq.duplicatePreset(preset) }
+                            Button("Hapus", role: .destructive) { eq.deletePreset(preset) }
+                        }
+                }
+                Button { namingPreset = true } label: {
+                    Label("Simpan", systemImage: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.08), in: Capsule())
                 }
             }
             .padding(.horizontal, AM.gutter)
@@ -439,6 +466,7 @@ struct EffectSlider: View {
 struct QueueSheet: View {
     @EnvironmentObject private var player: PlaybackController
     @Environment(\.dismiss) private var dismiss
+    @State private var editMode: EditMode = .inactive
 
     var body: some View {
         VStack(spacing: 0) {
@@ -462,6 +490,10 @@ struct QueueSheet: View {
                         .background(Color.white.opacity(0.08), in: Circle())
                 }
                 .buttonStyle(.tactile)
+                Button(editMode == .active ? "Selesai" : "Ubah") {
+                    editMode = editMode == .active ? .inactive : .active
+                }
+                .font(.subheadline)
                 Button {
                     dismiss()
                 } label: {
@@ -477,45 +509,57 @@ struct QueueSheet: View {
             .padding(.top, 18)
             .padding(.bottom, 10)
 
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, track in
+            List {
+                if let current = player.current {
+                    Section("Sedang Diputar") {
+                        queueRow(current, isCurrent: true)
+                    }
+                }
+                Section {
+                    let start = min(player.index + 1, player.queue.count)
+                    let upcoming = Array(player.queue.dropFirst(start))
+                    ForEach(Array(upcoming.enumerated()), id: \.offset) { offset, track in
                         Button {
-                            player.jump(to: index)
+                            player.jump(to: start + offset)
                             Haptics.impact(.light)
                         } label: {
-                            HStack(spacing: 12) {
-                                ArtworkView(key: track.artworkKey, palette: track.palette, corner: 5)
-                                    .frame(width: 42, height: 42)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(track.title)
-                                        .font(Typo.rowTitle)
-                                        .foregroundStyle(index == player.index ? AM.red : .white)
-                                        .lineLimit(1)
-                                    Text(track.artist)
-                                        .font(Typo.caption)
-                                        .foregroundStyle(AM.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                if index == player.index {
-                                    NowPlayingBars(isPlaying: player.isPlaying)
-                                }
-                                Text(track.durationLabel)
-                                    .font(Typo.time)
-                                    .foregroundStyle(AM.tertiary)
-                            }
-                            .padding(.horizontal, AM.gutter)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
+                            queueRow(track, isCurrent: false)
                         }
                         .buttonStyle(.plain)
                     }
+                    .onDelete { player.removeUpcoming(at: $0) }
+                    .onMove { player.moveUpcoming(from: $0, to: $1) }
+                    if upcoming.isEmpty {
+                        Text("Tidak ada lagu berikutnya.").foregroundStyle(AM.secondary)
+                    }
+                } header: {
+                    HStack {
+                        Text("Berikutnya")
+                        Spacer()
+                        Button("Bersihkan") { player.clearUpcoming() }
+                            .disabled(player.index + 1 >= player.queue.count)
+                    }
                 }
-                .padding(.bottom, 30)
             }
-            .scrollIndicators(.hidden)
+            .environment(\.editMode, $editMode)
+            .scrollContentBackground(.hidden)
         }
+    }
+
+    private func queueRow(_ track: Track, isCurrent: Bool) -> some View {
+        HStack(spacing: 12) {
+            ArtworkView(key: track.artworkKey, palette: track.palette, corner: 5)
+                .frame(width: 42, height: 42)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title).font(Typo.rowTitle).foregroundStyle(isCurrent ? AM.red : .white).lineLimit(1)
+                Text(track.artist).font(Typo.caption).foregroundStyle(AM.secondary).lineLimit(1)
+            }
+            Spacer()
+            if isCurrent { NowPlayingBars(isPlaying: player.isPlaying) }
+            Text(track.durationLabel).font(Typo.time).foregroundStyle(AM.tertiary)
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
     }
 }
 
@@ -526,6 +570,7 @@ struct TrackInfoSheet: View {
     @EnvironmentObject private var player: PlaybackController
     @Environment(\.dismiss) private var dismiss
     var track: Track
+    @State private var showLyrics = false
 
     private var lyrics: [(time: String, text: String)] {
         guard let url = library.resolveURL(for: track) else { return [] }
@@ -600,6 +645,14 @@ struct TrackInfoSheet: View {
                     Spacer()
                 }
 
+                Button {
+                    showLyrics = true
+                } label: {
+                    Label("Buka Lirik", systemImage: "quote.bubble")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+
                 if !lyrics.isEmpty {
                     Text("LIRIK")
                         .font(.system(size: 11, weight: .semibold))
@@ -641,6 +694,9 @@ struct TrackInfoSheet: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .fullScreenCover(isPresented: $showLyrics) {
+            LyricsView(track: track)
+        }
     }
 
     private func infoRow(_ label: String, _ value: String) -> some View {

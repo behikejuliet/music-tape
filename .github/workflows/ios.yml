@@ -39,6 +39,11 @@ jobs:
           brew install xcodegen
           python3 --version
 
+      - name: test lyrics parser
+        run: |
+          swiftc App/Sources/LyricsParser.swift Tests/LyricsParserTests.swift -o "$RUNNER_TEMP/lyrics-tests"
+          "$RUNNER_TEMP/lyrics-tests"
+
       - name: icon
         run: |
           [ -f App/Assets.xcassets/AppIcon.appiconset/AppIcon.png ] || python3 scripts/make_icon.py
@@ -74,12 +79,11 @@ jobs:
           path: dist/MusicTape-unsigned.ipa
           if-no-files-found: error
 
-      # Deterministic public download: whether the build worked or not, the
-      # result lands on one fixed tag so a client can fetch it with plain curl.
+      # Only a successful main-branch build may replace the public release.
       #   .../releases/download/latest-build/MusicTape-unsigned.ipa
       #   .../releases/download/latest-build/xcodebuild.log
       - name: publish
-        if: success() || failure()
+        if: success() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -68,6 +68,12 @@ struct TrackRow: View {
             } label: {
                 Label("Putar", systemImage: "play.fill")
             }
+            Button { player.playNext(track) } label: {
+                Label("Putar Berikutnya", systemImage: "text.insert")
+            }
+            Button { player.enqueue(track) } label: {
+                Label("Tambahkan ke Antrean", systemImage: "text.badge.plus")
+            }
             Button {
                 library.toggleFavorite(track)
                 Haptics.success()
