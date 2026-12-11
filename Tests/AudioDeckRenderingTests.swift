@@ -70,9 +70,15 @@ enum AudioDeckRenderingTests {
         a.player.volume = 0.5
         b.player.volume = 0.5
         b.play()
-        result = try engine.renderOffline(512, to: buffer)
-        precondition(result == .success)
-        precondition(abs(buffer.floatChannelData![0][256] - 0.15) < 0.001, "Two-deck fade mixing mismatch")
+        // Mixer input gain changes may ramp internally. Measure the settled
+        // mix, not the first render quantum after changing both gains.
+        for quantum in 0..<4 {
+            result = try engine.renderOffline(512, to: buffer)
+            precondition(result == .success)
+            print("Mix quantum \(quantum): \(buffer.floatChannelData![0][256])")
+        }
+        let mixed = buffer.floatChannelData![0][256]
+        precondition(abs(mixed - 0.15) < 0.001, "Two-deck settled mix mismatch: \(mixed); expected 0.15")
         a.clear()
         b.clear()
         precondition(!a.ready && !a.isPlaying && a.duration == 0)
